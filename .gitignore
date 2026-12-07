@@ -47,3 +47,6 @@ apps/web/android/.cxx/
 
 # Testing / coverage
 coverage/
+
+# Design inspection artifacts
+.taste-skill/

@@ -1,5 +1,7 @@
 # Firestore Schema (сводка)
 
+> В актуальной demo-версии эти коллекции хранятся в `localStorage` через Firestore-shaped store (`shared/demo/store.ts`). Схема оставлена как описание формы данных; Firebase не требуется.
+
 - users/{uid}
 - posts/{postId}
 - posts/{postId}/comments/{commentId}

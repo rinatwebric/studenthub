@@ -1,18 +1,15 @@
 import { Link } from 'react-router-dom';
+import { useI18n } from '../shared/i18n';
 
 export const NotFoundPage = () => {
+  const { t } = useI18n();
   return (
-    // Страница 404 (ошибка: ресурс не найден)
-    <section className="flex flex-col items-center gap-4 rounded-3xl border border-sand-200/80 bg-white/90 p-6 text-center shadow-soft">
-      <h2 className="font-display text-2xl font-semibold text-ink-600">Страница не найдена</h2>
-      <p className="text-sm text-slate-500">Проверьте ссылку или вернитесь на главную.</p>
-      {/* Кнопка возврата на главную страницу приложения */}
-      <Link
-        to="/"
-        className="rounded-full border border-sand-200 bg-sand-50 px-4 py-2 text-xs font-semibold text-ink-600"
-      >
-        На главную
-      </Link>
-    </section>
+  <section className="empty-state" style={{ padding: '64px 24px' }}>
+    <strong>{t('notFound.title')}</strong>
+    <p className="meta" style={{ marginTop: 6 }}>{t('notFound.text')}</p>
+    <Link to="/" className="btn btn-sm" style={{ marginTop: 18 }}>
+      {t('common.home')}
+    </Link>
+  </section>
   );
 };

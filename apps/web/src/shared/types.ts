@@ -22,6 +22,10 @@ export type Message = {
   voiceUrl?: string;
   voiceDuration?: number;
   imageUrl?: string;
+  fileUrl?: string;
+  fileName?: string;
+  fileSize?: number;
+  fileType?: string;
   createdAt?: Date;
 };
 

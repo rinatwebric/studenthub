@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   collection,
   deleteDoc,
@@ -10,18 +11,21 @@ import {
   query,
   Timestamp,
   updateDoc
-} from 'firebase/firestore';
+} from '../shared/demo/store';
 import { db } from '../shared/firebase';
+import { useAuth } from '../shared/auth';
+import { PageHeader } from '../shared/components/PageHeader';
+import { Avatar } from '../shared/components/Avatar';
+import { ConfirmDialog } from '../shared/components/ConfirmDialog';
+import { useI18n } from '../shared/i18n';
 
-// Типизация строки пользователя для таблицы управления
 type UserRow = {
-  id: string;                         // Уникальный ID пользователя (UID из Firebase Auth)
-  name: string;                       // Имя пользователя
-  email: string;                      // Электронная почта
-  role: 'Student' | 'Moderator' | 'Admin'; // Роль пользователя в системе
+  id: string;
+  name: string;
+  email: string;
+  role: 'Student' | 'Moderator' | 'Admin';
 };
 
-// Типизация поста в админ-панели
 type AdminPost = {
   id: string;
   authorName: string;
@@ -31,7 +35,6 @@ type AdminPost = {
   commentsCount?: number;
 };
 
-// Типизация комментария в админ-панели
 type AdminComment = {
   id: string;
   authorName: string;
@@ -39,332 +42,429 @@ type AdminComment = {
   createdAt?: Date;
 };
 
-// Типизация события в админ-панели
+type PendingDelete =
+  | { kind: 'user'; id: string; name: string }
+  | { kind: 'post'; id: string; author: string }
+  | { kind: 'comment'; postId: string; id: string; author: string }
+  | { kind: 'event'; id: string; title: string };
+
 type AdminEvent = {
   id: string;
   title: string;
   date: string;
   place: string;
   organizer: string;
-  organizerId: string;
   attendees?: string[];
-  createdAt?: Date;
 };
 
+const roles = ['Student', 'Moderator', 'Admin'] as const;
+
 export const AdminPage = () => {
-  // Локальные состояния админки
-  const [users, setUsers] = useState<UserRow[]>([]); // Список зарегистрированных пользователей
-  const [notice, setNotice] = useState(''); // Системные уведомления/ошибки
-  const [posts, setPosts] = useState<AdminPost[]>([]); // Список всех постов для модерации
-  const [selectedPostId, setSelectedPostId] = useState<string | null>(null); // Выбранный пост для модерации комментариев
-  const [comments, setComments] = useState<AdminComment[]>([]); // Комментарии к выбранному посту
-  const [events, setEvents] = useState<AdminEvent[]>([]); // Список всех событий для модерации
+  const { user: currentUser } = useAuth();
+  const { t, plural, formatDate, formatTime } = useI18n();
+  const [users, setUsers] = useState<UserRow[]>([]);
+  const [notice, setNotice] = useState('');
+  const [posts, setPosts] = useState<AdminPost[]>([]);
+  const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
+  const [comments, setComments] = useState<AdminComment[]>([]);
+  const [events, setEvents] = useState<AdminEvent[]>([]);
+  const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+  const orderedEvents = [...events].sort((a, b) => a.date.localeCompare(b.date));
 
-  // Эффект 1: Однократная загрузка списка пользователей из Firestore при входе в админку.
-  // Используется getDocs (разовый запрос) вместо onSnapshot для оптимизации запросов и трафика
-  useEffect(() => {
-    const loadUsers = async () => {
-      const snapshot = await getDocs(collection(db, 'users'));
-      const nextUsers = snapshot.docs.map((docSnap) => {
-        const data = docSnap.data() as UserRow;
-        return { ...data, id: docSnap.id };
-      });
-      setUsers(nextUsers);
+  const formatAdminDate = (date?: Date) =>
+    date ? `${formatDate(date, { day: 'numeric', month: 'short' })}, ${formatTime(date)}` : '';
+
+  const adminEventParts = (dateString: string) => {
+    const date = new Date(dateString);
+    if (Number.isNaN(date.getTime())) return { day: '—', month: '', time: '', weekday: '' };
+    return {
+      day: String(date.getDate()),
+      month: formatDate(date, { month: 'short' }),
+      time: formatTime(date),
+      weekday: formatDate(date, { weekday: 'short' })
     };
-    loadUsers();
-  }, []);
+  };
 
-  // Эффект 2: Realtime подписка на посты для быстрого удаления спама/некорректных публикаций
   useEffect(() => {
-    const postsRef = collection(db, 'posts');
-    const postsQuery = query(postsRef, orderBy('createdAt', 'desc'), limit(50));
-    const unsubscribe = onSnapshot(postsQuery, (snapshot) => {
-      const nextPosts = snapshot.docs.map((docSnap) => {
-        const data = docSnap.data() as Omit<AdminPost, 'id'>;
-        return {
-          id: docSnap.id,
-          ...data,
-          createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toDate() : undefined
-        };
-      });
-      setPosts(nextPosts);
+    getDocs(collection(db, 'users')).then((snapshot) => {
+      setUsers(
+        snapshot.docs.map((docSnap) => {
+          const data = docSnap.data() as UserRow;
+          return { ...data, id: docSnap.id };
+        })
+      );
     });
-    return () => unsubscribe();
   }, []);
 
-  // Эффект 3: Realtime подписка на мероприятия для модерации встреч
   useEffect(() => {
-    const eventsRef = collection(db, 'events');
-    const eventsQuery = query(eventsRef, orderBy('createdAt', 'desc'), limit(50));
-    const unsubscribe = onSnapshot(eventsQuery, (snapshot) => {
-      const nextEvents = snapshot.docs.map((docSnap) => {
-        const data = docSnap.data() as Omit<AdminEvent, 'id'>;
-        return {
-          id: docSnap.id,
-          ...data,
-          createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toDate() : undefined
-        };
-      });
-      setEvents(nextEvents);
+    const postsQuery = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(50));
+    return onSnapshot(postsQuery, (snapshot) => {
+      setPosts(
+        snapshot.docs.map((docSnap) => {
+          const data = docSnap.data() as Omit<AdminPost, 'id'>;
+          return {
+            id: docSnap.id,
+            ...data,
+            createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toDate() : undefined
+          };
+        })
+      );
     });
-    return () => unsubscribe();
   }, []);
 
-  // Эффект 4: Realtime подписка на комментарии к выбранному для модерации посту
+  useEffect(() => {
+    const eventsQuery = query(collection(db, 'events'), orderBy('createdAt', 'desc'), limit(50));
+    return onSnapshot(eventsQuery, (snapshot) => {
+      setEvents(
+        snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...(docSnap.data() as Omit<AdminEvent, 'id'>) }))
+      );
+    });
+  }, []);
+
   useEffect(() => {
     if (!selectedPostId) {
       setComments([]);
       return;
     }
-    const commentsRef = collection(db, 'posts', selectedPostId, 'comments');
-    const commentsQuery = query(commentsRef, orderBy('createdAt', 'desc'), limit(50));
-    const unsubscribe = onSnapshot(commentsQuery, (snapshot) => {
-      const nextComments = snapshot.docs.map((docSnap) => {
-        const data = docSnap.data() as Omit<AdminComment, 'id'>;
-        return {
-          id: docSnap.id,
-          ...data,
-          createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toDate() : undefined
-        };
-      });
-      setComments(nextComments);
+    const commentsQuery = query(
+      collection(db, 'posts', selectedPostId, 'comments'),
+      orderBy('createdAt', 'desc'),
+      limit(50)
+    );
+    return onSnapshot(commentsQuery, (snapshot) => {
+      setComments(
+        snapshot.docs.map((docSnap) => {
+          const data = docSnap.data() as Omit<AdminComment, 'id'>;
+          return {
+            id: docSnap.id,
+            ...data,
+            createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toDate() : undefined
+          };
+        })
+      );
     });
-    return () => unsubscribe();
   }, [selectedPostId]);
 
-  // Функция изменения роли пользователя (например, сделать Администратором или Модератором)
   const handleRoleChange = async (userId: string, role: UserRow['role']) => {
-    // Записываем новую роль в документ пользователя users/{uid} в Firestore
+    if (userId === currentUser?.uid) {
+      setNotice(t('admin.demoRoleLocked'));
+      return;
+    }
     await updateDoc(doc(db, 'users', userId), { role });
-    // Обновляем состояние локально для мгновенного отображения изменений в UI
     setUsers((current) => current.map((user) => (user.id === userId ? { ...user, role } : user)));
-    setNotice('Роль обновлена.');
+    setNotice(t('admin.roleUpdated'));
   };
 
-  // Функция удаления аккаунта пользователя из базы данных
   const handleDeleteUser = async (userId: string) => {
-    if (!window.confirm('Удалить пользователя?')) {
+    if (userId === currentUser?.uid) {
+      setNotice(t('admin.demoDeleteLocked'));
       return;
     }
-    // Удаляем документ пользователя из коллекции users
     await deleteDoc(doc(db, 'users', userId));
-    // Обновляем стейт, отфильтровывая удаленного
     setUsers((current) => current.filter((user) => user.id !== userId));
-    setNotice('Пользователь удалён.');
+    setNotice(t('admin.userDeleted'));
   };
 
-  // Функция удаления публикации (поста)
   const handleDeletePost = async (postId: string) => {
-    if (!window.confirm('Удалить пост и все комментарии?')) {
-      return;
-    }
-    // Перед удалением поста нужно очистить его подколлекцию комментариев (firebase не удаляет вложенные коллекции автоматически)
-    const commentsRef = collection(db, 'posts', postId, 'comments');
-    const snapshot = await getDocs(commentsRef);
-    
-    // Удаляем все комментарии параллельно
+    const snapshot = await getDocs(collection(db, 'posts', postId, 'comments'));
     await Promise.all(snapshot.docs.map((docSnap) => deleteDoc(docSnap.ref)));
-    
-    // Удаляем основной документ поста
     await deleteDoc(doc(db, 'posts', postId));
-    
-    // Сбрасываем выбранный пост, если удален именно он
     setSelectedPostId((current) => (current === postId ? null : current));
-    setNotice('Пост удалён.');
+    setNotice(t('admin.postDeleted'));
   };
 
-  // Функция удаления конкретного комментария
   const handleDeleteComment = async (postId: string, commentId: string) => {
-    if (!window.confirm('Удалить комментарий?')) {
-      return;
-    }
-    // Удаляем документ комментария из подколлекции posts/{postId}/comments/{commentId}
     await deleteDoc(doc(db, 'posts', postId, 'comments', commentId));
-    setNotice('Комментарий удалён.');
+    setNotice(t('admin.commentDeleted'));
   };
 
-  // Функция удаления события
   const handleDeleteEvent = async (eventId: string) => {
-    if (!window.confirm('Удалить событие?')) {
-      return;
-    }
-    // Удаляем документ из коллекции events
     await deleteDoc(doc(db, 'events', eventId));
-    setNotice('Событие удалено.');
+    setNotice(t('admin.eventDeleted'));
+  };
+
+  const confirmCopy = (() => {
+    if (!pendingDelete) return { title: '', description: '' };
+    if (pendingDelete.kind === 'user') {
+      return {
+        title: t('admin.deleteUserTitle'),
+        description: t('admin.deleteUserText', { name: pendingDelete.name })
+      };
+    }
+    if (pendingDelete.kind === 'post') {
+      return {
+        title: t('admin.deletePostTitle'),
+        description: t('admin.deletePostText', { author: pendingDelete.author })
+      };
+    }
+    if (pendingDelete.kind === 'comment') {
+      return {
+        title: t('admin.deleteCommentTitle'),
+        description: t('admin.deleteCommentText', { author: pendingDelete.author })
+      };
+    }
+    return {
+      title: t('admin.deleteEventTitle'),
+      description: t('admin.deleteEventText', { title: pendingDelete.title })
+    };
+  })();
+
+  const handleConfirmDelete = async () => {
+    const pending = pendingDelete;
+    if (!pending) return;
+    setPendingDelete(null);
+    if (pending.kind === 'user') await handleDeleteUser(pending.id);
+    if (pending.kind === 'post') await handleDeletePost(pending.id);
+    if (pending.kind === 'comment') await handleDeleteComment(pending.postId, pending.id);
+    if (pending.kind === 'event') await handleDeleteEvent(pending.id);
   };
 
   return (
-    <section className="flex flex-col gap-6 p-4">
-      {/* Заголовок админки */}
-      <header className="mb-2">
-        <h2 className="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">Админ-панель</h2>
-        <p className="text-sm font-medium text-gray-500 dark:text-slate-400 mt-1">Управление ролями и модерация контента.</p>
-      </header>
+    <>
+      <PageHeader
+        title={t('admin.title')}
+        subtitle={t('admin.subtitle')}
+      />
 
-      {/* Оповещения */}
       {notice && (
-        <div className="rounded-xl bg-blue-50 p-3 text-sm font-medium text-blue-600 dark:bg-blue-500/10 dark:text-blue-400 border border-blue-100 dark:border-blue-500/20">
-          {notice}
+        <div className="notice notice-accent" style={{ marginBottom: 18, display: 'flex', justifyContent: 'space-between', gap: 16 }}>
+          <span>{notice}</span>
+          <button type="button" className="btn btn-quiet btn-sm" onClick={() => setNotice('')}>{t('common.hide')}</button>
         </div>
       )}
 
-      {/* Раздел 1: Управление пользователями и их ролями */}
-      <div className="rounded-2xl border border-gray-100 dark:border-slate-800/60 bg-white p-6 shadow-sm dark:bg-[#1e293b]/60 dark:backdrop-blur-sm">
-        <h3 className="text-[17px] font-bold text-gray-900 dark:text-white mb-5">Пользователи ({users.length})</h3>
-        <div className="flex flex-col gap-3">
-          {users.length === 0 && <p className="text-sm text-gray-500 dark:text-slate-400">Пользователей нет.</p>}
-          {users.map((user) => (
-            <div key={user.id} className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-gray-50/50 dark:bg-slate-900/50 p-4 border border-gray-100 dark:border-slate-800/50 hover:border-blue-200 dark:hover:border-blue-500/30 transition-colors">
-              <div>
-                <p className="text-[15px] font-bold text-gray-900 dark:text-white">{user.name}</p>
-                <p className="text-[13px] font-medium text-gray-500 dark:text-slate-400 mt-0.5">{user.email}</p>
-              </div>
-              {/* Переключатели ролей: Student, Moderator, Admin и кнопка удаления */}
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                {(['Student', 'Moderator', 'Admin'] as const).map((role) => (
-                  <button
-                    key={role}
-                    onClick={() => handleRoleChange(user.id, role)}
-                    className={`rounded-full px-4 py-1.5 font-semibold transition-all ${user.role === role
-                        ? 'bg-gradient-to-r from-[#3390ec] to-[#2886c6] text-white shadow-md shadow-[#3390ec]/20 scale-105'
-                        : 'bg-white dark:bg-slate-800 text-gray-600 dark:text-slate-300 hover:bg-gray-100 border border-gray-200/60 dark:border-slate-700/50 dark:hover:bg-slate-700'
-                      }`}
-                  >
-                    {role}
-                  </button>
-                ))}
-                <div className="w-1 h-1 rounded-full bg-gray-300 dark:bg-slate-700 mx-1 hidden sm:block"></div>
-                <button
-                  onClick={() => handleDeleteUser(user.id)}
-                  className="rounded-full px-4 py-1.5 font-semibold bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors"
-                >
-                  Удалить
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
+      <div className="admin-overview">
+        <article className="admin-stat">
+          <span className="admin-stat-icon" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+              <path d="M16 19v-1.5c0-2.2-1.8-4-4-4H6c-2.2 0-4 1.8-4 4V19M9 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm13 9v-1.5c0-2.2-1.8-4-4-4h-1M16 3a4 4 0 0 1 0 7.5" strokeLinecap="round" />
+            </svg>
+          </span>
+          <div>
+            <strong>{users.length}</strong>
+            <span>{t('admin.users')}</span>
+          </div>
+        </article>
+        <article className="admin-stat">
+          <span className="admin-stat-icon" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+              <path d="M4 6h16M4 12h16M4 18h10" strokeLinecap="round" />
+            </svg>
+          </span>
+          <div>
+            <strong>{posts.length}</strong>
+            <span>{t('admin.posts')}</span>
+          </div>
+        </article>
+        <article className="admin-stat">
+          <span className="admin-stat-icon" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+              <rect x="4" y="5" width="16" height="15" rx="2" />
+              <path d="M8 3v4M16 3v4M4 10h16" strokeLinecap="round" />
+            </svg>
+          </span>
+          <div>
+            <strong>{events.length}</strong>
+            <span>{t('admin.events')}</span>
+          </div>
+        </article>
+        <article className="admin-stat">
+          <span className="admin-stat-icon" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+              <circle cx="12" cy="8" r="3.2" />
+              <path d="M5.5 20c.7-3.3 3.2-5 6.5-5s5.8 1.7 6.5 5" strokeLinecap="round" />
+            </svg>
+          </span>
+          <div>
+            <strong>{events.reduce((total, event) => total + (event.attendees?.length ?? 0), 0)}</strong>
+            <span>{t('admin.participations')}</span>
+          </div>
+        </article>
       </div>
 
-      {/* Раздел 2: Модерация постов и комментариев */}
-      <div className="grid gap-6 lg:grid-cols-[2fr_1fr]">
-        {/* Список постов */}
-        <div className="rounded-2xl border border-gray-100 dark:border-slate-800/60 bg-white p-6 shadow-sm dark:bg-[#1e293b]/60 dark:backdrop-blur-sm">
-          <div className="flex items-center justify-between mb-5">
-            <h3 className="text-[17px] font-bold text-gray-900 dark:text-white">Посты</h3>
-            <span className="text-[13px] font-semibold text-[#3390ec] bg-blue-50 dark:bg-blue-500/10 px-3 py-1 rounded-full">{posts.length} шт.</span>
-          </div>
-          <div className="flex flex-col gap-4">
-            {posts.length === 0 && <p className="text-sm text-gray-500 dark:text-slate-400">Постов нет.</p>}
+      <section className="admin-section">
+        <div className="admin-section-head">
+          <h2 className="admin-section-title">{t('admin.usersTitle')}</h2>
+          <span className="admin-count">{plural('adminUserCount', users.length)}</span>
+        </div>
+        <div className="panel admin-table-panel">
+          <table className="admin-table">
+            <thead>
+              <tr>
+                <th>{t('admin.user')}</th>
+                <th>{t('admin.role')}</th>
+                <th aria-label={t('admin.actions')} />
+              </tr>
+            </thead>
+            <tbody>
+              {users.map((user) => {
+                const isSelf = user.id === currentUser?.uid;
+                const displayRole = isSelf ? currentUser?.role ?? user.role : user.role;
+                return (
+                  <tr key={user.id} className={isSelf ? 'is-self' : ''}>
+                    <td className="cell-user">
+                      <div className="admin-user-cell">
+                        <Avatar name={user.name} size={30} />
+                        <div className="admin-user-main">
+                          <Link to={isSelf ? '/profile' : `/users/${user.id}`} className="admin-user-name">
+                            {user.name}
+                            {isSelf && <span className="admin-self-badge">{t('admin.you')}</span>}
+                          </Link>
+                          <span className="admin-user-email">{user.email}</span>
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <div className="role-switch" role="group" aria-label={t('admin.roleAria', { name: user.name })}>
+                        {roles.map((role) => (
+                          <button
+                            key={role}
+                            type="button"
+                            className={displayRole === role ? 'is-active' : ''}
+                            onClick={() => handleRoleChange(user.id, role)}
+                            disabled={isSelf}
+                            title={isSelf ? t('admin.selfRoleTitle') : undefined}
+                          >
+                            {role === 'Student' ? t('roles.student') : role === 'Moderator' ? t('roles.moderator') : t('roles.adminShort')}
+                          </button>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="admin-actions-cell">
+                      <button
+                        type="button"
+                        className="icon-btn admin-delete"
+                        onClick={() => setPendingDelete({ kind: 'user', id: user.id, name: user.name })}
+                        disabled={isSelf}
+                        aria-label={t('admin.deleteUserAria', { name: user.name })}
+                        title={isSelf ? t('admin.demoDeleteLocked') : t('admin.deleteUserBtn')}
+                      >
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                          <path d="M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {users.length === 0 && <div className="empty-state" style={{ border: 0, background: 'transparent' }}>{t('admin.noUsers')}</div>}
+        </div>
+      </section>
+
+      <section className="admin-section">
+        <div className="admin-section-head">
+          <h2 className="admin-section-title">{t('admin.moderation')}</h2>
+          <span className="admin-count">{plural('adminPostCount', posts.length)}</span>
+        </div>
+        <div className="admin-columns">
+          <div className="panel" style={{ padding: '4px 16px' }}>
+            {posts.length === 0 && <div className="empty-state" style={{ border: 0, background: 'transparent' }}>{t('admin.noPosts')}</div>}
             {posts.map((post) => (
-              <div key={post.id} className={`rounded-2xl border ${selectedPostId === post.id ? 'border-[#3390ec] dark:border-[#3a8be0] shadow-sm' : 'border-gray-100 dark:border-slate-800/50'} bg-white dark:bg-slate-900/50 p-5 transition-all`}>
-                <div className="flex items-start justify-between gap-3">
+              <div key={post.id} className={`admin-post ${selectedPostId === post.id ? 'is-selected' : ''}`}>
+                <div className="admin-post-head">
                   <div>
-                    <p className="text-[15px] font-bold text-gray-900 dark:text-white">{post.authorName}</p>
-                    {post.authorGroup && <p className="text-[13px] font-medium text-[#3390ec] dark:text-[#60a5fa] mt-0.5">{post.authorGroup}</p>}
+                    <p style={{ fontSize: 13.5, fontWeight: 600 }}>{post.authorName}</p>
+                    <p className="meta">{post.authorGroup ?? t('admin.noGroup')} · {plural('commentCount', post.commentsCount ?? 0)}</p>
                   </div>
-                  <div className="flex items-center gap-1">
-                    {/* Кнопка раскрытия комментариев к конкретному посту в правой панели */}
+                  <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
                     <button
+                      type="button"
+                      className={`btn btn-sm ${selectedPostId === post.id ? 'btn-primary' : ''}`}
                       onClick={() => setSelectedPostId(post.id)}
-                      className={`text-[13px] font-semibold px-3 py-1.5 rounded-lg transition-colors ${selectedPostId === post.id ? 'bg-[#3390ec] text-white' : 'text-[#3390ec] hover:bg-blue-50 dark:hover:bg-blue-500/10'}`}
                     >
-                      Комментарии
+                      {t('admin.commentsButton')}
                     </button>
-                    {/* Кнопка удаления поста */}
-                    <button
-                      onClick={() => handleDeletePost(post.id)}
-                      className="text-[13px] font-semibold text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 px-3 py-1.5 rounded-lg transition-colors"
-                    >
-                      Удалить
+                    <button type="button" className="btn btn-quiet btn-sm" onClick={() => setPendingDelete({ kind: 'post', id: post.id, author: post.authorName })}>
+                      {t('common.delete')}
                     </button>
                   </div>
                 </div>
-                <p className="mt-4 text-[15px] text-gray-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
+                <p style={{ marginTop: 8, fontSize: 13.5, color: 'var(--ink-2)', whiteSpace: 'pre-wrap', lineHeight: 1.55 }}>
                   {post.text}
                 </p>
-                <div className="mt-4 pt-4 border-t border-gray-100 dark:border-slate-800/50 flex items-center text-[13px] font-medium text-gray-500 dark:text-slate-400">
-                  <svg className="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-                  </svg>
-                  {post.commentsCount ?? 0}
+              </div>
+            ))}
+          </div>
+
+          <div className="panel panel-pad" style={{ position: 'sticky', top: 24 }}>
+            <h3 className="admin-section-title" style={{ marginBottom: 12 }}>{t('admin.comments')}</h3>
+            {!selectedPostId && <p className="meta">{t('admin.selectPost')}</p>}
+            {selectedPostId && comments.length === 0 && <p className="meta">{t('admin.noComments')}</p>}
+            {selectedPostId && comments.map((comment) => (
+              <div key={comment.id} className="admin-comment">
+                <Avatar name={comment.authorName} size={28} />
+                <div className="admin-comment-main">
+                  <div className="admin-comment-head">
+                    <span>{comment.authorName}</span>
+                    <time>{formatAdminDate(comment.createdAt)}</time>
+                  </div>
+                  <p>{comment.text}</p>
                 </div>
+                <button
+                  type="button"
+                  className="icon-btn admin-delete"
+                  onClick={() => setPendingDelete({ kind: 'comment', postId: selectedPostId, id: comment.id, author: comment.authorName })}
+                  aria-label={t('admin.deleteCommentAria', { name: comment.authorName })}
+                  title={t('admin.deleteCommentTitleBtn')}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                    <path d="M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
               </div>
             ))}
           </div>
         </div>
+      </section>
 
-        {/* Правая панель: Список комментариев к выбранному посту */}
-        <div className="rounded-2xl border border-gray-100 dark:border-slate-800/60 bg-white p-6 shadow-sm dark:bg-[#1e293b]/60 dark:backdrop-blur-sm self-start sticky top-6">
-          <h3 className="text-[17px] font-bold text-gray-900 dark:text-white mb-5">Модерация ответов</h3>
-          {!selectedPostId && (
-            <div className="text-center py-8">
-              <svg className="w-12 h-12 text-gray-300 dark:text-slate-600 mx-auto mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-              </svg>
-              <p className="text-[14px] font-medium text-gray-500 dark:text-slate-400">Выберите пост для просмотра его комментариев.</p>
-            </div>
-          )}
-          {selectedPostId && (
-            <div className="flex flex-col gap-3">
-              {comments.length === 0 && <p className="text-[14px] text-gray-500 dark:text-slate-400 text-center py-4">Комментариев нет.</p>}
-              {comments.map((comment) => (
-                <div key={comment.id} className="group rounded-xl border border-gray-100 dark:border-slate-800/50 bg-gray-50/50 dark:bg-slate-900/50 p-4 hover:border-blue-100 dark:hover:border-blue-500/20 transition-colors">
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="text-[14px] font-bold text-gray-900 dark:text-slate-200">{comment.authorName}</p>
-                    <button
-                      onClick={() => handleDeleteComment(selectedPostId, comment.id)}
-                      className="opacity-0 group-hover:opacity-100 text-[12px] font-semibold text-red-500 hover:text-red-600 transition-all px-2 py-1 rounded bg-red-50 dark:bg-red-500/10"
-                    >
-                      Удалить
-                    </button>
-                  </div>
-                  <p className="mt-1.5 text-[14px] text-gray-700 dark:text-slate-300 whitespace-pre-wrap">{comment.text}</p>
-                </div>
-              ))}
-            </div>
-          )}
+      <section className="admin-section">
+        <div className="admin-section-head">
+          <h2 className="admin-section-title">{t('admin.events')}</h2>
+          <span className="admin-count">{plural('adminEventCount', events.length)}</span>
         </div>
-      </div>
-
-      {/* Раздел 3: Модерация событий */}
-      <div className="rounded-2xl border border-gray-100 dark:border-slate-800/60 bg-white p-6 shadow-sm dark:bg-[#1e293b]/60 dark:backdrop-blur-sm">
-        <div className="flex items-center justify-between mb-5">
-          <h3 className="text-[17px] font-bold text-gray-900 dark:text-white">События</h3>
-          <span className="text-[13px] font-semibold text-[#3390ec] bg-blue-50 dark:bg-blue-500/10 px-3 py-1 rounded-full">{events.length} шт.</span>
-        </div>
-        <div className="grid gap-4 md:grid-cols-2">
-          {events.length === 0 && <p className="text-sm text-gray-500 dark:text-slate-400 col-span-full">Событий нет.</p>}
-          {events.map((event) => (
-            <div key={event.id} className="rounded-2xl border border-gray-100 dark:border-slate-800/50 bg-gray-50/50 dark:bg-slate-900/50 p-5 hover:border-blue-200 dark:hover:border-blue-500/30 transition-colors">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-[15px] font-bold text-gray-900 dark:text-white">{event.title}</p>
-                  <div className="mt-2 space-y-0.5">
-                    <p className="text-[13px] font-medium text-[#3390ec] dark:text-[#60a5fa]">{event.date}</p>
-                    <p className="text-[13px] font-medium text-gray-500 dark:text-slate-400">{event.place}</p>
-                  </div>
-                  <div className="mt-3 flex items-center gap-4 text-[12px] font-medium text-gray-400 dark:text-slate-500">
-                    <span>Орг: <span className="text-gray-600 dark:text-slate-300">{event.organizer}</span></span>
-                    <span className="flex items-center">
-                      <svg className="w-3.5 h-3.5 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
-                      </svg>
-                      {event.attendees?.length ?? 0}
-                    </span>
-                  </div>
+        <div className="panel admin-table-panel">
+          {events.length === 0 && <div className="empty-state" style={{ border: 0, background: 'transparent' }}>{t('admin.noEvents')}</div>}
+          {orderedEvents.map((event) => {
+            const parts = adminEventParts(event.date);
+            return (
+              <div key={event.id} className="admin-event-row">
+                <span className="admin-event-date" aria-hidden="true">
+                  <strong>{parts.day}</strong>
+                  <small>{parts.month}</small>
+                </span>
+                <div className="admin-event-main">
+                  <p className="admin-event-title">{event.title}</p>
+                  <p className="meta">
+                    {parts.weekday}, {parts.time} · {event.place} · {plural('attendeeCount', event.attendees?.length ?? 0)}
+                  </p>
                 </div>
                 <button
-                  onClick={() => handleDeleteEvent(event.id)}
-                  className="rounded-lg px-3 py-1.5 text-[12px] font-semibold text-red-500 bg-red-50 dark:bg-red-500/10 hover:bg-red-100 hover:text-red-600 dark:hover:bg-red-500/20 transition-colors"
+                  type="button"
+                  className="icon-btn admin-delete"
+                  onClick={() => setPendingDelete({ kind: 'event', id: event.id, title: event.title })}
+                  aria-label={t('admin.deleteEventAria', { title: event.title })}
+                  title={t('admin.deleteEventTitleBtn')}
                 >
-                  Удалить
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                    <path d="M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
                 </button>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
-      </div>
-    </section>
+      </section>
+
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        title={confirmCopy.title}
+        description={confirmCopy.description}
+        confirmLabel={t('common.delete')}
+        onConfirm={handleConfirmDelete}
+        onClose={() => setPendingDelete(null)}
+      />
+    </>
   );
 };

@@ -1,29 +1,10 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
+import { demoDb } from './demo/store';
 
-const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID
-};
-
-const missingKeys = Object.entries(firebaseConfig)
-  .filter(([, value]) => !value)
-  .map(([key]) => key);
-
-export const firebaseConfigured = missingKeys.length === 0;
-export const firebaseMissingKeys = missingKeys;
-
-if (!firebaseConfigured) {
-  console.warn('Firebase env is not fully configured:', firebaseMissingKeys);
-}
-
-export const firebaseApp = initializeApp(firebaseConfig);
-export const auth = getAuth(firebaseApp);
-export const db = getFirestore(firebaseApp);
-export const storage = getStorage(firebaseApp);
+/**
+ * Kept as the app's data entry point so pages do not need to know whether the
+ * source is Firebase or the local demo store. The public demo runs fully local.
+ */
+export const db = demoDb;
+export const storage = { __demoStorage: true } as const;
+export const firebaseConfigured = true;
+export const firebaseMissingKeys: string[] = [];

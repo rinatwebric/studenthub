@@ -1,5 +1,9 @@
-
-import { Chat } from '../../../shared/types';
+import { useEffect, useState } from 'react';
+import { AccountResult, Chat } from '../../../shared/types';
+import { Avatar } from '../../../shared/components/Avatar';
+import { useAuth } from '../../../shared/auth';
+import { useI18n } from '../../../shared/i18n';
+import { usePresence } from '../../../shared/hooks/usePresence';
 
 interface ChatListProps {
   showChatList: boolean;
@@ -8,42 +12,40 @@ interface ChatListProps {
   activeChatId: string | null;
   setActiveChatId: (id: string | null) => void;
   showActionsMenu: boolean;
-  setShowActionsMenu: (val: any) => void;
+  setShowActionsMenu: (val: boolean) => void;
   showAccountSearch: boolean;
-  setShowAccountSearch: (val: any) => void;
+  setShowAccountSearch: (val: boolean) => void;
   accountSearchMode: 'chat' | 'group';
-  setAccountSearchMode: (val: any) => void;
+  setAccountSearchMode: (val: 'chat' | 'group') => void;
   accountNotice: string;
   setAccountNotice: (val: string) => void;
-  accountResults: any[];
-  setAccountResults: (val: any[]) => void;
+  accountResults: AccountResult[];
   accountQuery: string;
   setAccountQuery: (val: string) => void;
-  handleAccountSearch: () => void;
   showGroupCreate: boolean;
-  setShowGroupCreate: (val: any) => void;
+  setShowGroupCreate: (val: boolean) => void;
   groupNotice: string;
   setGroupNotice: (val: string) => void;
   groupTitle: string;
   setGroupTitle: (val: string) => void;
   groupEmails: string;
-  setGroupEmails: (val: string) => void;
+  setGroupEmails: React.Dispatch<React.SetStateAction<string>>;
   handleCreateGroupChat: () => void;
   newChatEmail: string;
   setNewChatEmail: (val: string) => void;
-  notice: string;
-  handleCreateChat: () => void;
   contactActionChatId: string | null;
   setContactActionChatId: (val: string | null) => void;
   handleRemoveContact: (chatId: string) => void;
   getChatAvatar: (chat?: Chat) => string | undefined;
-  getChatInitial: (chat?: Chat) => React.ReactNode;
-  formatTime: (date?: Date | any) => string;
+  formatTime: (date?: Date) => string;
   startLongPress: (chatId: string) => void;
   cancelLongPress: () => void;
-  openChatWithAccount: (target: any) => void;
+  openChatWithAccount: (target: AccountResult) => void;
   longPressTriggeredRef: React.MutableRefObject<boolean>;
 }
+
+const splitEmails = (value: string) =>
+  Array.from(new Set(value.split(/[\s,;]+/).map((email) => email.trim().toLowerCase()).filter(Boolean)));
 
 export const ChatList = ({
   showChatList,
@@ -60,10 +62,8 @@ export const ChatList = ({
   accountNotice,
   setAccountNotice,
   accountResults,
-  setAccountResults,
   accountQuery,
   setAccountQuery,
-  handleAccountSearch,
   showGroupCreate,
   setShowGroupCreate,
   groupNotice,
@@ -75,660 +75,444 @@ export const ChatList = ({
   handleCreateGroupChat,
   newChatEmail,
   setNewChatEmail,
-  notice,
-  handleCreateChat,
   contactActionChatId,
   setContactActionChatId,
   handleRemoveContact,
   getChatAvatar,
-  getChatInitial,
   formatTime,
   startLongPress,
   cancelLongPress,
   openChatWithAccount,
   longPressTriggeredRef
 }: ChatListProps) => {
-  const activeChat = chats.find(c => c.id === activeChatId);
+  const { t } = useI18n();
+  const { user } = useAuth();
+  const presence = usePresence();
+  const [query, setQuery] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  useEffect(() => {
+    setConfirmDelete(false);
+  }, [contactActionChatId]);
+
+  const contextChat = contactActionChatId ? chats.find((chat) => chat.id === contactActionChatId) : null;
+  const dialogMode = newChatEmail === 'new' ? 'new' : showGroupCreate ? 'group' : showAccountSearch ? 'search' : null;
+  const selectedEmails = splitEmails(groupEmails);
+  const normalizedQuery = accountQuery.trim().toLowerCase();
+  const filteredContacts = accountResults.filter((contact) => {
+    if (!normalizedQuery) return true;
+    return `${contact.name} ${contact.email}`.toLowerCase().includes(normalizedQuery);
+  });
+
+  const filteredChats = query.trim()
+    ? chats.filter((chat) => `${chat.title} ${chat.lastMessage ?? ''}`.toLowerCase().includes(query.trim().toLowerCase()))
+    : chats;
+
+  const closePanels = () => {
+    setShowActionsMenu(false);
+    setShowAccountSearch(false);
+    setShowGroupCreate(false);
+    setNewChatEmail('');
+    setAccountQuery('');
+    setAccountNotice('');
+  };
+
+  const openNewChat = () => {
+    closePanels();
+    setAccountSearchMode('chat');
+    setNewChatEmail('new');
+  };
+
+  const openGroupCreate = () => {
+    closePanels();
+    setAccountSearchMode('group');
+    setGroupTitle('');
+    setGroupEmails('');
+    setGroupNotice('');
+    setShowGroupCreate(true);
+  };
+
+  const openContactSearch = () => {
+    closePanels();
+    setAccountSearchMode('chat');
+    setShowAccountSearch(true);
+  };
+
+  const toggleGroupMember = (email: string) => {
+    setGroupEmails((current) => {
+      const next = new Set(splitEmails(current));
+      const normalized = email.toLowerCase();
+      if (next.has(normalized)) {
+        next.delete(normalized);
+      } else {
+        next.add(normalized);
+      }
+      return Array.from(next).join(', ');
+    });
+  };
+
+  const handleContactClick = (contact: AccountResult) => {
+    if (dialogMode === 'group') {
+      toggleGroupMember(contact.email);
+      return;
+    }
+    openChatWithAccount(contact);
+  };
+
+  const dialogTitle =
+    dialogMode === 'group'
+      ? t('chats.newGroupTitle')
+      : dialogMode === 'search'
+        ? accountSearchMode === 'group'
+          ? t('chats.addToGroupTitle')
+          : t('chats.findContactTitle')
+        : t('chats.newChatTitle');
+  const dialogSubtitle =
+    dialogMode === 'group'
+      ? t('chats.newGroupSubtitle')
+      : dialogMode === 'search' && accountSearchMode === 'group'
+        ? t('chats.addToGroupSubtitle')
+        : t('chats.findContactSubtitle');
+
+  const isOnline = (chat: Chat) => {
+    const peerId = !chat.isGroup && chat.members.length <= 2 ? chat.members.find((id) => id !== user?.uid) : undefined;
+    return peerId
+      ? Boolean(presence[peerId]?.online)
+      : chat.members.some((id) => id !== user?.uid && presence[id]?.online);
+  };
+
   return (
-        <aside
-
-
-
-
-
-          className={`
-
-
-
-
-
-            ${showChatList ? 'flex' : 'hidden'} 
-
-
-
-
-
-            lg:flex 
-
-
-
-
-
-            w-full 
-
-
-
-
-
-            lg:w-[380px] 
-
-
-
-
-
-            flex-col 
-
-
-
-
-
-            bg-white dark:bg-slate-900 
-          `}
-
-
-
-
-
-        >
-
-
-
-
-
-          {/* Search/Header */}
-          <div className="p-3">
-            <div className="px-2 pt-1 pb-3">
-              <h2 className="text-[22px] font-bold text-gray-900 dark:text-slate-100 tracking-tight">Чаты</h2>
-            </div>
-            <div className="flex items-center gap-2 mb-3">
-              <div className="relative flex-1">
-                <svg className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-500 dark:text-[#8b939c]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                </svg>
-                <input
-                  type="text"
-                  placeholder="Поиск или новый чат"
-                  className="w-full pl-10 pr-4 py-[9px] bg-[#f0f2f5] dark:bg-[#1c242f] lg:dark:bg-[#1a222c] rounded-full text-[14.5px] outline-none focus:ring-2 focus:ring-[#81b1d0]/50 dark:focus:ring-[#81b1d0]/30 dark:text-slate-100 dark:placeholder:text-[#64748b] transition shadow-sm dark:shadow-none"
-                />
-
-
-
-
-
-              </div>
-
-
-
-
-
-              {/* ⋮ Three-dot actions menu */}
-              <div className="relative flex-shrink-0">
-                <button
-                  onClick={() => setShowActionsMenu((prev: any) => !prev)}
-                  className={`w-9 h-9 rounded-full flex items-center justify-center transition-all active:scale-90 ${showActionsMenu
-                    ? 'bg-[#3390ec]/15 text-[#3390ec] dark:bg-blue-500/20 dark:text-blue-400 scale-95'
-                    : 'hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-500 dark:text-slate-400'
-                    }`}
-                  title="Действия"
-                  aria-label="Действия"
-                >
-                  <svg
-                    className={`w-5 h-5 transition-transform duration-200 ${showActionsMenu ? 'rotate-90' : 'rotate-0'}`}
-                    fill="currentColor"
-                    viewBox="0 0 24 24"
-                  >
-                    <circle cx="12" cy="5" r="1.5" />
-                    <circle cx="12" cy="12" r="1.5" />
-                    <circle cx="12" cy="19" r="1.5" />
-                  </svg>
-                </button>
-
-                {showActionsMenu && (
-                  <div
-                    className="absolute right-0 top-11 z-50 w-52 bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-gray-100 dark:border-slate-700/60 overflow-hidden"
-                    style={{ animation: 'menuSlideIn 0.15s ease-out' }}
-                  >
-                    <style>{`@keyframes menuSlideIn { from { opacity: 0; transform: scale(0.95) translateY(-6px); } to { opacity: 1; transform: scale(1) translateY(0); } }`}</style>
-                    <button
-                      onClick={() => {
-                        setShowActionsMenu(false);
-                        setShowAccountSearch((prev: any) => !prev);
-                        setShowGroupCreate(false);
-                        setAccountSearchMode(activeChat && (activeChat.isGroup || activeChat.members.length > 2) ? 'group' : 'chat');
-                        setAccountNotice('');
-                        setAccountResults([]);
-                      }}
-                      className="w-full flex items-center gap-3 px-4 py-3 text-sm text-gray-700 dark:text-slate-200 hover:bg-orange-50 dark:hover:bg-orange-500/10 transition-colors group"
-                    >
-                      <span className="w-8 h-8 rounded-full bg-orange-100 dark:bg-orange-500/15 flex items-center justify-center flex-shrink-0 group-hover:bg-orange-200 transition-colors">
-                        <svg className="w-4 h-4 text-orange-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 4v16m8-8H4" />
-                        </svg>
-                      </span>
-                      <span className="font-medium">Добавить контакт</span>
-                    </button>
-                    <button
-                      onClick={() => {
-                        setShowActionsMenu(false);
-                        setShowGroupCreate((prev: any) => !prev);
-                        setShowAccountSearch(false);
-                        setGroupNotice('');
-                      }}
-                      className="w-full flex items-center gap-3 px-4 py-3 text-sm text-gray-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-blue-500/10 transition-colors group"
-                    >
-                      <span className="w-8 h-8 rounded-full bg-blue-100 dark:bg-blue-500/15 flex items-center justify-center flex-shrink-0 group-hover:bg-blue-200 transition-colors">
-                        <svg className="w-4 h-4 text-[#3390ec]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a4 4 0 00-5-3.87M17 20H7m10 0v-2c0-.65-.1-1.28-.29-1.87M7 20H2v-2a4 4 0 015-3.87M7 20v-2c0-.65.1-1.28.29-1.87m0 0a5.002 5.002 0 019.42 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
-                        </svg>
-                      </span>
-                      <span className="font-medium">Создать группу</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-
-
-
-
-
-            </div>
-
-
-
-
-
-
-
-
-
-
-
-            {newChatEmail === 'new' && (
-              <div className="mb-3 p-3 bg-[#f5f5f5] dark:bg-slate-900/70 rounded-xl">
-                <p className="text-sm text-gray-600 dark:text-slate-300 mb-2">Создать новый чат</p>
-                <div className="flex gap-2">
-                  <input
-                    type="email"
-                    placeholder="Email пользователя"
-                    value={newChatEmail === 'new' ? '' : newChatEmail}
-                    onChange={(e) => setNewChatEmail(e.target.value)}
-                    className="flex-1 px-3 py-2 border border-gray-200 dark:border-slate-800 rounded-lg text-sm outline-none focus:border-[#3390ec]"
-                  />
-                  <button
-                    onClick={handleCreateChat}
-                    className="px-4 py-2 bg-[#3390ec] text-white rounded-lg text-sm font-medium hover:bg-[#2886c6] transition"
-                  >
-                    Создать
-                  </button>
-                </div>
-                {notice && <p className="text-xs text-red-500 mt-2">{notice}</p>}
-              </div>
-            )}
-
-            {showGroupCreate && (
-              <div className="mb-3 p-3 bg-[#e7f3ff] rounded-xl dark:bg-slate-900/70 dark:border dark:border-slate-800">
-                <p className="text-sm text-gray-700 dark:text-slate-200 mb-2">Создать групповой чат</p>
-                <div className="flex flex-col gap-2">
-                  <input
-                    type="text"
-                    placeholder="Название группы"
-                    value={groupTitle}
-                    onChange={(e) => setGroupTitle(e.target.value)}
-                    className="px-3 py-2 border border-[#bfdbfe] rounded-lg text-sm outline-none focus:border-[#3390ec] dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:border-slate-800 dark:focus:border-[#60a5fa]"
-                  />
-                  <textarea
-                    placeholder="Email участников через запятую"
-                    value={groupEmails}
-                    onChange={(e) => setGroupEmails(e.target.value)}
-                    rows={2}
-                    className="px-3 py-2 border border-[#bfdbfe] rounded-lg text-sm outline-none focus:border-[#3390ec] resize-none dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:border-slate-800 dark:focus:border-[#60a5fa]"
-                  />
-                  <button
-                    onClick={handleCreateGroupChat}
-                    className="self-end px-4 py-2 bg-[#3390ec] text-white rounded-lg text-sm font-medium hover:bg-[#2886c6] transition"
-                  >
-                    Создать группу
-                  </button>
-                </div>
-                {groupNotice && <p className="text-xs text-red-500 mt-2">{groupNotice}</p>}
-              </div>
-            )}
-
-            {showAccountSearch && (
-
-
-
-
-
-              <div className="mb-3 p-3 bg-[#fff7ed] rounded-xl dark:bg-slate-900/70 dark:border dark:border-slate-800">
-
-
-
-
-
-                <p className="text-sm text-gray-700 dark:text-slate-200 mb-2">{accountSearchMode === 'group' ? 'Добавить пользователя в группу' : 'Поиск контактов'}</p>
-
-
-
-
-
-                <div className="flex gap-2">
-
-
-
-
-
-                  <input
-
-
-
-
-
-                    type="text"
-
-
-
-
-
-                    placeholder={accountSearchMode === 'group' ? 'Имя или email для добавления' : 'Имя или email'}
-
-
-
-
-
-                    value={accountQuery}
-
-
-
-
-
-                    onChange={(e) => setAccountQuery(e.target.value)}
-
-
-
-
-
-                    className="flex-1 px-3 py-2 border border-[#fed7aa] rounded-lg text-sm outline-none focus:border-[#f97316] dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:border-slate-800 dark:focus:border-[#f59e0b]"
-
-
-
-
-
-                  />
-
-
-
-
-
-                  <button
-
-
-
-
-
-                    onClick={handleAccountSearch}
-
-
-
-
-
-                    className="px-4 py-2 bg-[#f97316] text-white rounded-lg text-sm font-medium hover:bg-[#ea580c] transition dark:bg-[#f59e0b] dark:hover:bg-[#d97706]"
-
-
-
-
-
-                  >
-
-
-
-
-
-                    Найти
-
-
-
-
-
-                  </button>
-
-
-
-
-
-                </div>
-
-
-
-
-
-                {accountNotice && <p className="text-xs text-red-500 mt-2">{accountNotice}</p>}
-
-
-
-
-
-                {accountResults.length > 0 && (
-
-
-
-
-
-                  <div className="mt-3 space-y-2">
-
-
-
-
-
-                    {accountResults.map((acc) => (
-
-
-
-
-
-                      <div key={acc.id} className="flex items-center gap-3 p-2 bg-white dark:bg-slate-900 rounded-lg border border-[#fde68a]">
-
-
-
-
-
-                        <div className="w-8 h-8 rounded-full bg-[#f59e0b] text-white flex items-center justify-center text-sm font-semibold">
-
-
-
-
-
-                          {(acc.name || acc.email || 'U')[0].toUpperCase()}
-
-
-
-
-
-                        </div>
-
-
-
-
-
-                        <div className="flex-1 min-w-0">
-
-
-
-
-
-                          <p className="text-sm font-medium text-gray-900 dark:text-slate-100 truncate">{acc.name || acc.email}</p>
-
-
-
-
-
-                          <p className="text-xs text-gray-400 dark:text-slate-500 truncate">{acc.email}</p>
-
-
-
-
-
-                        </div>
-
-
-
-
-
-                        <button
-
-
-
-
-
-                          onClick={() => openChatWithAccount(acc)}
-
-
-
-
-
-                          className="px-3 py-1.5 bg-[#f59e0b] text-white rounded-full text-xs font-medium hover:bg-[#d97706]"
-
-
-
-
-
-                        >
-
-
-
-
-
-                          {accountSearchMode === 'group' ? 'Добавить' : 'Открыть'}
-
-
-
-
-
-                        </button>
-
-
-
-
-
-                      </div>
-
-
-
-
-
-                    ))}
-
-
-
-
-
-                  </div>
-
-
-
-
-
-                )}
-
-
-
-
-
-              </div>
-
-
-
-
-
-            )}
-
-
-
-
-
-
-
-
-
-
-
+    <aside className={`chat-list-pane ${showChatList ? '' : 'is-hidden-mobile'}`}>
+      <div className="chat-list-head">
+        <div className="chat-list-title-row">
+          <h2 className="chat-list-title">{t('chats.title')}</h2>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setShowActionsMenu(!showActionsMenu)}
+            aria-label={t('chats.newMessage')}
+            aria-expanded={showActionsMenu}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
+
+        <div className="chat-search">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m16 16 5 5" strokeLinecap="round" />
+          </svg>
+          <input
+            type="text"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t('chats.searchPlaceholder')}
+            aria-label={t('chats.searchAria')}
+          />
+        </div>
+
+        {showActionsMenu && (
+          <div className="chat-menu chat-list-menu">
+            <button type="button" onClick={openNewChat}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <path d="M4 5.5h16v11H9l-5 3v-14Z" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              {t('chats.newChat')}
+            </button>
+            <button type="button" onClick={openGroupCreate}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <path d="M16 19v-1.5c0-2.2-1.8-4-4-4H6c-2.2 0-4 1.8-4 4V19M9 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm13 9v-1.5c0-2.2-1.8-4-4-4h-1M16 3a4 4 0 0 1 0 7.5" strokeLinecap="round" />
+              </svg>
+              {t('chats.newGroup')}
+            </button>
+            <button type="button" onClick={openContactSearch}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m16 16 5 5" strokeLinecap="round" />
+              </svg>
+              {t('chats.findContact')}
+            </button>
           </div>
+        )}
+      </div>
 
+      <div className="chat-rows">
+        {filteredChats.length === 0 ? (
+          <div className="chat-list-empty">
+            <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
+              <path d="M4 5.5h16v11H9l-5 3v-14Z" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <strong>{query.trim() ? t('chats.noChatsSearch') : t('chats.noChats')}</strong>
+            {query.trim() ? t('chats.noChatsSearchText') : t('chats.noChatsText')}
+          </div>
+        ) : (
+          filteredChats.map((chat, index) => (
+            <div key={chat.id}>
+              <button
+                type="button"
+                onClick={() => {
+                  if (longPressTriggeredRef.current) {
+                    longPressTriggeredRef.current = false;
+                    return;
+                  }
+                  setActiveChatId(chat.id);
+                  setShowChatList(false);
+                }}
+                onPointerDown={() => startLongPress(chat.id)}
+                onPointerUp={cancelLongPress}
+                onPointerLeave={cancelLongPress}
+                onPointerCancel={cancelLongPress}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setContactActionChatId(chat.id);
+                }}
+                className={`chat-row ${activeChatId === chat.id ? 'is-active' : ''} ${contactActionChatId === chat.id ? 'is-context' : ''}`}
+                style={{ animationDelay: `${Math.min(index, 5) * 35}ms` }}
+              >
+                <span className={`chat-avatar-wrap ${isOnline(chat) ? 'is-online' : ''}`}>
+                  {getChatAvatar(chat) ? (
+                    <span className="chat-row-avatar">
+                      <img src={getChatAvatar(chat)} alt="" className="h-full w-full object-cover" />
+                    </span>
+                  ) : (
+                    <Avatar name={chat.title} size={48} />
+                  )}
+                  <span className="presence-dot" aria-hidden="true" />
+                </span>
+                <div className="chat-row-main">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="chat-row-name">{chat.title}</p>
+                    {chat.updatedAt && <span className="chat-row-time">{formatTime(chat.updatedAt)}</span>}
+                  </div>
+                  <p className="chat-row-last">{chat.lastMessage || t('chats.noMessages')}</p>
+                </div>
+              </button>
 
+            </div>
+          ))
+        )}
+      </div>
 
-
-
-
-
-
-
-
-
-          {/* Chat List */}
-
-
-
-
-
-          <div className="flex-1 overflow-y-auto">
-
-
-
-
-
-            {chats.length === 0 ? (
-
-
-
-
-
-              <div className="p-8 text-center text-gray-500 dark:text-slate-500">
-
-
-
-
-
-                <svg className="w-16 h-16 mx-auto mb-4 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-
-
-
-
-
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-
-
-
-
-
-                </svg>
-
-
-
-
-
-                <p>Нет чатов</p>
-
-
-
-
-
-                <p className="text-sm mt-1">Создайте новый чат</p>
-
-
-
-
-
+      {contextChat && (
+        <div className="chat-action-backdrop" onClick={() => setContactActionChatId(null)}>
+          <div
+            className="chat-action-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('chats.contextAria', { title: contextChat.title })}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="chat-action-head">
+              {getChatAvatar(contextChat) ? (
+                <span className="chat-action-avatar">
+                  <img src={getChatAvatar(contextChat)} alt="" />
+                </span>
+              ) : (
+                <Avatar name={contextChat.title} size={42} />
+              )}
+              <div className="chat-action-title">
+                <strong>{contextChat.title}</strong>
+                <span>{contextChat.isGroup ? t('chats.groupChat') : t('chats.personalChat')}</span>
               </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setContactActionChatId(null)}
+                aria-label={t('common.close')}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <path d="M6 18 18 6M6 6l12 12" strokeLinecap="round" />
+                </svg>
+              </button>
+            </div>
 
-
-
-
-
+            {!confirmDelete ? (
+              <div className="chat-action-list">
+                <button
+                  type="button"
+                  className="chat-action-item"
+                  onClick={() => {
+                    setActiveChatId(contextChat.id);
+                    setShowChatList(false);
+                    setContactActionChatId(null);
+                  }}
+                >
+                  <span className="chat-action-icon" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+                      <path d="M4 5.5h16v11H9l-5 3v-14Z" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </span>
+                  <span>
+                    <strong>{t('chats.openChat')}</strong>
+                    <small>{t('chats.openChatHint')}</small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="chat-action-item is-danger"
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  <span className="chat-action-icon" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+                      <path d="M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </span>
+                  <span>
+                    <strong>{t('chats.deleteChat')}</strong>
+                    <small>{t('chats.deleteChatHint')}</small>
+                  </span>
+                </button>
+              </div>
             ) : (
-
-
-
-
-
-              chats.map((chat) => (
-                <div key={chat.id} className="w-full">
-                  <button
-                    onClick={() => {
-                      if (longPressTriggeredRef.current) {
-                        longPressTriggeredRef.current = false;
-                        return;
-                      }
-                      setActiveChatId(chat.id);
-                      setShowChatList(false);
-                    }}
-                    onPointerDown={() => startLongPress(chat.id)}
-                    onPointerUp={cancelLongPress}
-                    onPointerLeave={cancelLongPress}
-                    onPointerCancel={cancelLongPress}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      setContactActionChatId(chat.id);
-                    }}
-                    className={`w-full flex items-center gap-3 p-3 transition hover:bg-[#f5f7fa] dark:hover:bg-slate-700/50 ${activeChatId === chat.id ? 'bg-[#e7f3ff] dark:bg-slate-800' : ''
-                      }`}
-                  >
-                    <div className="w-12 h-12 rounded-full bg-[#7c9ecf] overflow-hidden flex items-center justify-center text-white font-medium text-lg flex-shrink-0">
-                      {getChatAvatar(chat) ? (
-                        <img src={getChatAvatar(chat)} alt={chat.title} className="h-full w-full object-cover" />
-                      ) : (
-                        getChatInitial(chat)
-                      )}
-                    </div>
-                    <div className="flex-1 min-w-0 text-left">
-                      <div className="flex items-center justify-between">
-                        <p className="font-medium text-gray-900 dark:text-slate-100 truncate">{chat.title}</p>
-                        {chat.updatedAt && (
-                          <span className="text-xs text-gray-400 dark:text-slate-500">{formatTime(chat.updatedAt)}</span>
-                        )}
-                      </div>
-                      <p className="text-sm text-gray-500 dark:text-slate-500 truncate">
-                        {chat.lastMessage || 'Нет сообщений'}
-                      </p>
-                    </div>
+              <div className="chat-action-confirm">
+                <p className="chat-action-question">{t('chats.deleteTitle', { title: contextChat.title })}</p>
+                <p className="chat-action-description">{t('chats.deleteText')}</p>
+                <div className="chat-action-confirm-actions">
+                  <button type="button" className="btn btn-quiet" onClick={() => setConfirmDelete(false)}>
+                    {t('common.cancel')}
                   </button>
-                  {contactActionChatId === chat.id && (
-                    <div
-                      className="flex items-center justify-between px-4 py-2 bg-gradient-to-r from-red-50/80 to-transparent dark:from-red-900/20 dark:to-transparent border-t border-red-100/50 dark:border-red-500/10 overflow-hidden"
-                      style={{ animation: 'slideDownFromTop 0.2s cubic-bezier(0.16, 1, 0.3, 1)' }}
-                    >
-                      <style>{`@keyframes slideDownFromTop { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: translateY(0); } }`}</style>
-                      <span className="text-[13px] font-medium text-red-600/90 dark:text-red-400/90 flex items-center gap-1.5">
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                        </svg>
-                        Удалить чат?
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          onClick={() => setContactActionChatId(null)}
-                          className="px-3 py-1.5 rounded-full text-[13px] font-semibold text-gray-500 hover:bg-gray-200/50 hover:text-gray-700 dark:text-slate-400 dark:hover:bg-slate-700/50 dark:hover:text-slate-200 transition-colors"
-                        >
-                          Отмена
-                        </button>
-                        <button
-                          onClick={() => handleRemoveContact(chat.id)}
-                          className="px-3 py-1.5 rounded-full text-[13px] font-semibold bg-red-500 hover:bg-red-600 text-white shadow-sm shadow-red-500/20 active:scale-95 transition-all"
-                        >
-                          Удалить
-                        </button>
-                      </div>
+                  <button type="button" className="btn btn-danger" onClick={() => handleRemoveContact(contextChat.id)}>
+                    {t('common.delete')}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {dialogMode && (
+        <div className="chat-dialog-backdrop" onClick={closePanels}>
+          <div
+            className="chat-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label={dialogTitle}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="chat-dialog-head">
+              <div>
+                <h2 className="chat-dialog-title">{dialogTitle}</h2>
+                <p className="chat-dialog-subtitle">{dialogSubtitle}</p>
+              </div>
+              <button type="button" className="icon-btn" onClick={closePanels} aria-label={t('common.close')}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <path d="M6 18 18 6M6 6l12 12" strokeLinecap="round" />
+                </svg>
+              </button>
+            </div>
+
+            <div className="chat-dialog-body">
+              {dialogMode === 'group' && (
+                <>
+                  <label className="field">
+                    <span className="field-label">{t('chats.groupName')}</span>
+                    <input
+                      value={groupTitle}
+                      onChange={(event) => setGroupTitle(event.target.value)}
+                      placeholder={t('chats.groupNamePlaceholder')}
+                      className="input"
+                      autoFocus
+                    />
+                  </label>
+                  {selectedEmails.length > 0 && (
+                    <div className="chat-selected" aria-label={t('chats.selectedParticipants')}>
+                      {selectedEmails.map((email) => {
+                        const contact = accountResults.find((item) => item.email.toLowerCase() === email);
+                        return (
+                          <button key={email} type="button" className="chat-chip" onClick={() => toggleGroupMember(email)}>
+                            {contact?.name || email}
+                            <span aria-hidden="true">×</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
+                </>
+              )}
+
+              <div className="chat-dialog-search">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m16 16 5 5" strokeLinecap="round" />
+                </svg>
+                <input
+                  value={accountQuery}
+                  onChange={(event) => setAccountQuery(event.target.value)}
+                  placeholder={t('chats.nameOrEmail')}
+                  aria-label={t('chats.searchContacts')}
+                  autoFocus={dialogMode !== 'group'}
+                />
+              </div>
+
+              {accountNotice && <p className="chat-form-error">{accountNotice}</p>}
+
+              <div className="chat-dialog-label">
+                {t('chats.contacts')} <span>{filteredContacts.length}</span>
+              </div>
+
+              <div className="chat-dialog-contacts">
+                {filteredContacts.map((contact) => {
+                  const isSelected = selectedEmails.includes(contact.email.toLowerCase());
+                  const actionLabel = dialogMode === 'group' ? (isSelected ? t('chats.selected') : t('chats.add')) : accountSearchMode === 'group' ? t('chats.add') : t('chats.open');
+                  return (
+                    <button
+                      key={contact.id}
+                      type="button"
+                      className={`chat-contact-row ${isSelected ? 'is-selected' : ''}`}
+                      onClick={() => handleContactClick(contact)}
+                    >
+                      <Avatar name={contact.name || contact.email || '?'} size={38} />
+                      <span className="chat-contact-main">
+                        <span className="chat-contact-name">{contact.name || contact.email}</span>
+                        <span className="chat-contact-email">{contact.email}</span>
+                      </span>
+                      <span className={`chat-contact-action ${isSelected ? 'is-selected' : ''}`}>{actionLabel}</span>
+                    </button>
+                  );
+                })}
+
+                {filteredContacts.length === 0 && (
+                  <div className="chat-dialog-empty">
+                    <strong>{normalizedQuery ? t('chats.nothingFound') : t('chats.loadingContacts')}</strong>
+                    {normalizedQuery && (
+                      <>
+                        <p>{t('chats.contactMissing', { query: accountQuery.trim() })}</p>
+                        <button type="button" className="btn btn-quiet btn-sm" onClick={() => setAccountQuery('')}>
+                          {t('chats.showAll')}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {dialogMode === 'group' && (
+              <div className="chat-dialog-foot">
+                <div className="chat-dialog-hint">
+                  {groupNotice ? <span className="chat-form-error">{groupNotice}</span> : t('chats.selectedCount', { count: selectedEmails.length })}
                 </div>
-              ))
-
-
-
-
-
+                <div className="chat-dialog-actions">
+                  <button type="button" className="btn btn-quiet" onClick={closePanels}>
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={handleCreateGroupChat}
+                    disabled={!groupTitle.trim() || selectedEmails.length < 2}
+                  >
+                    {t('chats.newGroup')}
+                  </button>
+                </div>
+              </div>
             )}
-
-
-
-
-
           </div>
-
-
-
-
-
-        </aside>
+        </div>
+      )}
+    </aside>
   );
 };

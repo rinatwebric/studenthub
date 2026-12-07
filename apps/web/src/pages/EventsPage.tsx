@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   addDoc,
   arrayRemove,
@@ -12,230 +12,354 @@ import {
   serverTimestamp,
   Timestamp,
   updateDoc
-} from 'firebase/firestore';
+} from '../shared/demo/store';
 import { db } from '../shared/firebase';
 import { useAuth } from '../shared/auth';
+import { PageHeader } from '../shared/components/PageHeader';
+import { useI18n } from '../shared/i18n';
 
-// Типизация объекта события (мероприятия)
 type EventItem = {
-  id: string;          // Уникальный идентификатор документа события в Firestore
-  title: string;       // Название мероприятия
-  date: string;        // Дата и время (строка в формате ISO из datetime-local)
-  place: string;       // Место проведения
-  organizer: string;   // Имя организатора (студента)
-  organizerId: string; // UID организатора
-  attendees: string[]; // Массив UID студентов, которые подтвердили свое участие (RSVP)
-  createdAt?: Date;    // Дата создания записи о мероприятии
+  id: string;
+  title: string;
+  date: string;
+  place: string;
+  organizer: string;
+  organizerId: string;
+  attendees: string[];
+  createdAt?: Date;
 };
 
-// Функция форматирования даты в человекочитаемый вид на русском языке
-// Например: "25 мая в 18:30" вместо "2026-05-25T18:30"
-const formatEventDate = (dateString: string) => {
-  if (!dateString) return '';
-  try {
-    const d = new Date(dateString);
-    if (isNaN(d.getTime())) return dateString;
-    return new Intl.DateTimeFormat('ru-RU', {
-      day: 'numeric',
-      month: 'long',
-      hour: '2-digit',
-      minute: '2-digit'
-    }).format(d);
-  } catch {
-    return dateString; // Возвращаем исходную строку, если произошла ошибка парсинга
-  }
+const toInputDate = (date: Date) => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 };
+
+const todayInput = () => toInputDate(new Date());
 
 export const EventsPage = () => {
-  // Получаем текущего авторизованного пользователя
   const { user } = useAuth();
+  const { t, plural, formatDate, formatTime } = useI18n();
 
-  // Состояния компонента
-  const [events, setEvents] = useState<EventItem[]>([]); // Список всех мероприятий
-  const [title, setTitle] = useState(''); // Поле ввода: Название события
-  const [date, setDate] = useState(''); // Поле ввода: Дата и время
-  const [place, setPlace] = useState(''); // Поле ввода: Место проведения
-  const [notice, setNotice] = useState(''); // Уведомления об успехе или ошибке
+  const [events, setEvents] = useState<EventItem[]>([]);
+  const [title, setTitle] = useState('');
+  const [date, setDate] = useState('');
+  const [time, setTime] = useState('18:00');
+  const [place, setPlace] = useState('');
+  const [notice, setNotice] = useState('');
+  const [formOpen, setFormOpen] = useState(false);
 
-  // Эффект: Realtime подписка на коллекцию "events" в БД Firestore.
-  // Запрашивает события, отсортированные по времени создания в обратном порядке (сначала новые)
+  const eventParts = (dateString: string) => {
+    const date = new Date(dateString);
+    if (Number.isNaN(date.getTime())) {
+      return { day: '—', month: '', time: dateString, weekday: '' };
+    }
+    return {
+      day: String(date.getDate()),
+      month: formatDate(date, { month: 'short' }),
+      time: formatTime(date),
+      weekday: formatDate(date, { weekday: 'short' })
+    };
+  };
+
+  const formatDateTime = (dateValue: string, timeValue: string) => {
+    if (!dateValue || !timeValue) return '';
+    const value = new Date(`${dateValue}T${timeValue}`);
+    if (Number.isNaN(value.getTime())) return '';
+    return `${formatDate(value, {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long'
+    })} · ${timeValue}`;
+  };
+
   useEffect(() => {
     const eventsQuery = query(collection(db, 'events'), orderBy('createdAt', 'desc'), limit(30));
-    
-    // Подписываемся на обновления коллекции. При любых изменениях в БД стейт обновляется в реальном времени.
-    const unsubscribe = onSnapshot(eventsQuery, (snapshot) => {
-      const nextEvents = snapshot.docs.map((docSnap) => {
-        const data = docSnap.data() as Omit<EventItem, 'id'>;
-        return {
-          id: docSnap.id,
-          ...data,
-          // Преобразуем Timestamp Firebase в объект Date для работы в JS/React
-          createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toDate() : undefined
-        };
-      });
-      setEvents(nextEvents);
-    });
 
-    return () => unsubscribe(); // Отписка от обновлений при размонтировании
+    return onSnapshot(eventsQuery, (snapshot) => {
+      setEvents(
+        snapshot.docs.map((docSnap) => {
+          const data = docSnap.data() as Omit<EventItem, 'id'>;
+          return {
+            id: docSnap.id,
+            ...data,
+            createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toDate() : undefined
+          };
+        })
+      );
+    });
   }, []);
 
-  // Функция создания нового мероприятия
+  const orderedEvents = useMemo(
+    () => [...events].sort((a, b) => a.date.localeCompare(b.date)),
+    [events]
+  );
+
+  const quickDates = useMemo(
+    () => {
+      const base = new Date();
+      base.setHours(12, 0, 0, 0);
+      return Array.from({ length: 4 }, (_, offset) => {
+        const value = new Date(base);
+        value.setDate(base.getDate() + offset);
+        const label =
+          offset === 0
+            ? t('time.today')
+            : offset === 1
+              ? t('time.tomorrow')
+              : formatDate(value, { weekday: 'short', day: 'numeric' });
+        return { value: toInputDate(value), label };
+      });
+    },
+    [t, formatDate]
+  );
+
+  const preview = formatDateTime(date, time);
+
+  const openForm = () => {
+    setTitle('');
+    setDate(todayInput());
+    setTime('18:00');
+    setPlace('');
+    setNotice('');
+    setFormOpen(true);
+  };
+
+  const closeForm = () => {
+    setFormOpen(false);
+    setNotice('');
+  };
+
   const handleCreate = async () => {
     if (!user) {
-      setNotice('Войдите, чтобы создавать события.');
+      setNotice(t('events.loginCreate'));
       return;
     }
-    if (!title.trim() || !date.trim() || !place.trim()) {
-      setNotice('Заполните все поля.');
+    if (!title.trim() || !date || !time || !place.trim()) {
+      setNotice(t('events.fillFields'));
       return;
     }
 
-    // Сохраняем новое событие в коллекцию "events" в Firestore
+    const value = new Date(`${date}T${time}`);
+    if (Number.isNaN(value.getTime())) {
+      setNotice(t('events.badDate'));
+      return;
+    }
+
     await addDoc(collection(db, 'events'), {
       title: title.trim(),
-      date: date.trim(),
+      date: value.toISOString(),
       place: place.trim(),
       organizer: user.name,
       organizerId: user.uid,
-      attendees: [user.uid], // Создатель автоматически добавляется в список идущих (attendees)
-      createdAt: serverTimestamp() // Метка времени сервера Firebase
+      attendees: [user.uid],
+      createdAt: serverTimestamp()
     });
 
-    // Очищаем форму
     setTitle('');
     setDate('');
+    setTime('18:00');
     setPlace('');
-    setNotice('Событие добавлено.');
+    setNotice('');
+    setFormOpen(false);
   };
 
-  // Функция переключения статуса "Иду / Не иду" на мероприятие (RSVP)
   const toggleRsvp = async (event: EventItem) => {
     if (!user) {
-      setNotice('Войдите, чтобы отвечать на приглашения.');
+      setNotice(t('events.loginRsvp'));
       return;
     }
-
-    const ref = doc(db, 'events', event.id);
-    const going = event.attendees?.includes(user.uid); // Проверяем, записан ли текущий пользователь в список
-
-    // Обновляем массив участников в Firestore с использованием arrayRemove / arrayUnion
-    await updateDoc(ref, {
+    const going = event.attendees?.includes(user.uid);
+    await updateDoc(doc(db, 'events', event.id), {
       attendees: going ? arrayRemove(user.uid) : arrayUnion(user.uid)
     });
   };
 
   return (
-    <div className="flex flex-col gap-5">
-      {/* Шапка страницы */}
-      <div className="flex flex-col gap-2 mb-2">
-        <h2 className="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">События</h2>
-        <p className="text-sm font-medium text-gray-500 dark:text-slate-400 mt-0.5">Мероприятия и встречи</p>
-      </div>
-
-      {/* Форма создания события */}
-      <div className="rounded-2xl bg-white p-5 shadow-sm border border-gray-100 dark:bg-[#1e293b]/60 dark:backdrop-blur-sm dark:border-slate-800/60">
-        <p className="text-[15px] font-semibold text-gray-800 dark:text-slate-200 mb-4">Создать событие</p>
-        <div className="grid gap-3.5 md:grid-cols-3">
-          {/* Поле названия */}
-          <input
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            placeholder="Название"
-            className="w-full rounded-xl border border-transparent bg-gray-50 dark:bg-slate-900/80 px-4 py-3 text-sm outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-blue-300/50 dark:focus:border-blue-500/30 focus:ring-4 focus:ring-blue-100/50 dark:focus:ring-blue-500/10 transition-all placeholder:text-gray-400 dark:placeholder:text-slate-500 dark:text-slate-100"
-          />
-          {/* Выбор даты и времени */}
-          <input
-            type="datetime-local"
-            value={date}
-            onChange={(event) => setDate(event.target.value)}
-            placeholder="Дата и время"
-            className="w-full rounded-xl border border-transparent bg-gray-50 dark:bg-slate-900/80 px-4 py-3 text-sm outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-blue-300/50 dark:focus:border-blue-500/30 focus:ring-4 focus:ring-blue-100/50 dark:focus:ring-blue-500/10 transition-all placeholder:text-gray-400 dark:placeholder:text-slate-500 text-gray-800 dark:text-slate-200 [color-scheme:light] dark:[color-scheme:dark]"
-          />
-          {/* Поле места */}
-          <input
-            value={place}
-            onChange={(event) => setPlace(event.target.value)}
-            placeholder="Место"
-            className="w-full rounded-xl border border-transparent bg-gray-50 dark:bg-slate-900/80 px-4 py-3 text-sm outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-blue-300/50 dark:focus:border-blue-500/30 focus:ring-4 focus:ring-blue-100/50 dark:focus:ring-blue-500/10 transition-all placeholder:text-gray-400 dark:placeholder:text-slate-500 dark:text-slate-100"
-          />
-        </div>
-        <div className="mt-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <p className="text-xs font-medium text-gray-500 dark:text-slate-400">События видны всем студентам</p>
-          <button
-            onClick={handleCreate}
-            className="rounded-xl bg-gradient-to-r from-[#3390ec] to-[#2886c6] px-6 py-2.5 text-sm font-semibold text-white shadow-md shadow-[#3390ec]/20 hover:shadow-lg hover:shadow-[#3390ec]/30 hover:-translate-y-0.5 transition-all dark:from-[#3a8be0] dark:to-[#2e78c6] dark:shadow-[#3a8be0]/20 active:scale-95"
-          >
-            Создать
+    <>
+      <PageHeader
+        title={t('events.title')}
+        subtitle={plural('eventCount', orderedEvents.length)}
+        actions={
+          <button type="button" className="btn btn-primary" onClick={openForm}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" strokeLinecap="round" />
+            </svg>
+            {t('events.create')}
           </button>
-        </div>
-        {/* Вывод плашки обратной связи */}
-        {notice && (
-          <div className="mt-4 rounded-xl bg-blue-50 p-3 text-sm text-blue-600 dark:bg-blue-500/10 dark:text-blue-400 border border-blue-100 dark:border-blue-500/20">
-            {notice}
-          </div>
-        )}
-      </div>
+        }
+      />
 
-      {/* Отрисовка списка карточек событий */}
-      <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-        {events.map((event) => {
-          // Проверяем, идет ли текущий авторизованный пользователь на данное мероприятие
+      {notice && !formOpen && <div className="notice notice-error" style={{ marginBottom: 18 }}>{notice}</div>}
+
+      <div className="event-list">
+        {orderedEvents.map((event, index) => {
+          const parts = eventParts(event.date);
           const going = user ? event.attendees?.includes(user.uid) : false;
           return (
-            <div key={event.id} className="group rounded-2xl bg-white p-5 shadow-sm border border-gray-100 dark:bg-[#1e293b]/60 dark:backdrop-blur-sm dark:border-slate-800/60 hover:shadow-md hover:-translate-y-1 hover:border-[#3390ec]/30 dark:hover:border-[#3a8be0]/40 transition-all duration-300 flex flex-col">
-              <div className="flex items-start gap-4">
-                {/* Симпатичная иконка календаря */}
-                <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-[#e7f3ff] to-[#c4e0ff] dark:from-blue-500/20 dark:to-blue-600/10 flex items-center justify-center flex-shrink-0 shadow-inner">
-                  <svg className="w-7 h-7 text-[#3390ec] dark:text-[#60a5fa]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                  </svg>
-                </div>
-                {/* Описание события: Название, Дата, Место, Организатор */}
-                <div className="flex-1 min-w-0 pt-0.5">
-                  <h3 className="font-bold text-[18px] text-gray-900 dark:text-slate-100 leading-snug mb-1">{event.title}</h3>
-                  <div className="flex flex-col mb-3">
-                    <p className="text-[14px] font-medium text-[#3390ec] dark:text-[#60a5fa] drop-shadow-sm mb-1">{formatEventDate(event.date)}</p>
-                    <p className="text-[14px] text-gray-700 dark:text-slate-300">{event.place}</p>
-                  </div>
-                  <p className="text-[13px] font-medium text-gray-400 dark:text-slate-500">Организатор: <span className="text-gray-500 dark:text-slate-400">{event.organizer}</span></p>
+            <article key={event.id} className="event-row" style={{ animationDelay: `${Math.min(index, 5) * 35}ms` }}>
+              <div className="event-date">
+                <p className="event-day">{parts.day}</p>
+                <p className="event-month">{parts.month}</p>
+                <p className="event-weekday">{parts.weekday}</p>
+              </div>
+
+              <div>
+                <h2 className="event-title">{event.title}</h2>
+                <div className="event-meta">
+                  <span className="event-time-pill">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                      <circle cx="12" cy="12" r="8" />
+                      <path d="M12 8v4l2.5 1.5" strokeLinecap="round" />
+                    </svg>
+                    {parts.time}
+                  </span>
+                  <span className="event-meta-item">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                      <path d="M12 21s6-5.2 6-10a6 6 0 1 0-12 0c0 4.8 6 10 6 10Z" strokeLinejoin="round" />
+                      <circle cx="12" cy="11" r="2" />
+                    </svg>
+                    {event.place}
+                  </span>
+                  <span className="event-meta-item">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                      <circle cx="12" cy="8" r="3.2" />
+                      <path d="M5.5 20c.7-3.3 3.2-5 6.5-5s5.8 1.7 6.5 5" strokeLinecap="round" />
+                    </svg>
+                    {event.organizer}
+                  </span>
                 </div>
               </div>
 
-              {/* Нижняя панель карточки: количество участников и интерактивная кнопка RSVP */}
-              <div className="mt-auto pt-5">
-                <div className="flex items-center justify-between border-t border-gray-100 dark:border-slate-700/50 pt-4">
-                  {/* Счетчик участников */}
-                  <span className="flex items-center gap-1.5 text-sm font-semibold text-gray-500 dark:text-slate-400">
-                    <svg className="w-4.5 h-4.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
-                    </svg>
-                    {event.attendees?.length ?? 0}
-                  </span>
-                  {/* Кнопка с градиентом при согласии прийти */}
-                  <button
-                    onClick={() => toggleRsvp(event)}
-                    className={`px-5 py-2.5 rounded-xl text-sm font-medium transition-all active:scale-95 ${going
-                      ? 'bg-gradient-to-r from-emerald-400 to-emerald-500 text-white shadow-md shadow-emerald-500/20 hover:shadow-lg'
-                      : 'bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-500/10 dark:text-blue-300 dark:hover:bg-blue-500/20'
-                      }`}
-                  >
-                    {going ? '✓ Иду' : 'Пойду'}
-                  </button>
-                </div>
+              <div className="event-side">
+                <span className="attendee-count">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                    <path d="M16 19v-1.5c0-2.2-1.8-4-4-4H6c-2.2 0-4 1.8-4 4V19M9 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm13 9v-1.5c0-2.2-1.8-4-4-4h-1M16 3a4 4 0 0 1 0 7.5" strokeLinecap="round" />
+                  </svg>
+                  {event.attendees?.length ?? 0}
+                </span>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${going ? 'is-on' : ''}`}
+                  onClick={() => toggleRsvp(event)}
+                >
+                  {going ? t('events.going') : t('events.join')}
+                </button>
               </div>
-            </div>
+            </article>
           );
         })}
-        {/* Заглушка при отсутствии событий */}
-        {events.length === 0 && (
-          <div className="col-span-full rounded-xl bg-white dark:bg-slate-900 p-8 text-center text-gray-500 dark:text-slate-400 shadow-sm border border-gray-100">
-            <svg className="w-12 h-12 mx-auto mb-3 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-            </svg>
-            <p>Событий пока нет</p>
+
+        {orderedEvents.length === 0 && (
+          <div className="empty-state" style={{ marginTop: 20 }}>
+            <strong>{t('events.emptyTitle')}</strong>
+            {t('events.emptyText')}
           </div>
         )}
       </div>
-    </div>
+
+      {formOpen && (
+        <div className="modal-backdrop" onClick={closeForm}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label={t('events.newTitle')} onClick={(event) => event.stopPropagation()}>
+            <div className="modal-head">
+              <h2 className="modal-title">{t('events.newTitle')}</h2>
+              <button type="button" className="icon-btn" onClick={closeForm} aria-label={t('common.close')}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <path d="M6 18 18 6M6 6l12 12" strokeLinecap="round" />
+                </svg>
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="field">
+                <label className="field-label" htmlFor="event-title">{t('events.name')}</label>
+                <input
+                  id="event-title"
+                  value={title}
+                  onChange={(event) => setTitle(event.target.value)}
+                  placeholder={t('events.namePlaceholder')}
+                  className="input"
+                  autoFocus
+                />
+              </div>
+
+              <div className="field">
+                <span className="field-label">{t('events.dateTime')}</span>
+                <div className="event-datetime-grid">
+                  <label className="event-datetime-part" htmlFor="event-date">
+                    <span>{t('events.date')}</span>
+                    <input
+                      id="event-date"
+                      type="date"
+                      value={date}
+                      min={todayInput()}
+                      onChange={(event) => setDate(event.target.value)}
+                      className="input"
+                    />
+                  </label>
+                  <label className="event-datetime-part" htmlFor="event-time">
+                    <span>{t('events.time')}</span>
+                    <input
+                      id="event-time"
+                      type="time"
+                      value={time}
+                      step="900"
+                      onChange={(event) => setTime(event.target.value)}
+                      className="input"
+                    />
+                  </label>
+                </div>
+                <div className="event-date-quick">
+                  {quickDates.map((item) => (
+                    <button
+                      key={item.value}
+                      type="button"
+                      className={`event-date-chip ${date === item.value ? 'is-active' : ''}`}
+                      onClick={() => setDate(item.value)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+                {preview && (
+                  <p className="event-datetime-preview">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                      <rect x="4" y="5" width="16" height="15" rx="2" />
+                      <path d="M8 3v4M16 3v4M4 10h16" strokeLinecap="round" />
+                    </svg>
+                    {preview}
+                  </p>
+                )}
+              </div>
+
+              <div className="field">
+                <label className="field-label" htmlFor="event-place">{t('events.place')}</label>
+                <input
+                  id="event-place"
+                  value={place}
+                  onChange={(event) => setPlace(event.target.value)}
+                  placeholder={t('events.placePlaceholder')}
+                  className="input"
+                />
+              </div>
+
+              <p className="meta">{t('events.note')}</p>
+            </div>
+
+            {notice && <p className="chat-form-error" role="alert" style={{ marginTop: 12 }}>{notice}</p>}
+
+            <div className="modal-actions">
+              <button type="button" className="btn btn-quiet" onClick={closeForm}>
+                {t('common.cancel')}
+              </button>
+              <button type="button" className="btn btn-primary" onClick={handleCreate}>
+                {t('events.submit')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 };

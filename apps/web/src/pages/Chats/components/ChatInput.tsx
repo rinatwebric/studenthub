@@ -1,33 +1,72 @@
+import { useRef } from 'react';
+import { useI18n } from '../../../shared/i18n';
+
 interface ChatInputProps {
   messageText: string;
   setMessageText: (text: string) => void;
   handleSendMessage: () => void;
+  handleSendImage: (file: File) => void;
+  handleSendFile: (file: File) => void;
 }
 
-export const ChatInput = ({ messageText, setMessageText, handleSendMessage }: ChatInputProps) => {
-  return (
-    <div className="border-t border-gray-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900 sm:px-4 sm:py-3">
-      <div className="flex items-center gap-2 sm:gap-3">
-        <input
-          type="text"
-          value={messageText}
-          onChange={(e) => setMessageText(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
-          placeholder="Сообщение..."
-          className="flex-1 rounded-full border border-transparent bg-gray-100 px-4 py-2 text-[15px] outline-none transition-all placeholder:text-gray-500 focus:border-blue-400/30 focus:bg-white focus:ring-4 focus:ring-blue-100/50 dark:bg-slate-800/80 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-500/30 dark:focus:bg-slate-900 dark:focus:ring-blue-500/10 sm:px-5 sm:py-2.5"
-        />
+export const ChatInput = ({
+  messageText,
+  setMessageText,
+  handleSendMessage,
+  handleSendImage,
+  handleSendFile
+}: ChatInputProps) => {
+  const { t } = useI18n();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-        {messageText.trim() && (
-          <button
-            onClick={handleSendMessage}
-            className="rounded-full bg-gradient-to-br from-[#3390ec] to-[#2886c6] p-2 text-white shadow-sm transition-all hover:scale-105 hover:shadow-md active:scale-95 sm:p-2.5"
-          >
-            <svg className="ml-0.5 h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
-            </svg>
-          </button>
-        )}
-      </div>
+  const handleFile = (file?: File) => {
+    if (!file) return;
+    if (file.type.startsWith('image/')) {
+      handleSendImage(file);
+    } else {
+      handleSendFile(file);
+    }
+  };
+
+  return (
+    <div className="chat-compose">
+      <button
+        type="button"
+        className="chat-attach"
+        onClick={() => fileInputRef.current?.click()}
+        aria-label={t('chat.attach')}
+        title={t('chat.attach')}
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+          <path d="m21.4 11.6-8.9 8.9a6 6 0 0 1-8.5-8.5l8.9-8.9a4 4 0 0 1 5.7 5.7l-8.9 8.9a2 2 0 0 1-2.8-2.8l8.2-8.2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      <input
+        ref={fileInputRef}
+        type="file"
+        className="chat-file-input"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          handleFile(file);
+          event.target.value = '';
+        }}
+        aria-label={t('chat.file')}
+      />
+      <input
+        type="text"
+        value={messageText}
+        onChange={(event) => setMessageText(event.target.value)}
+        onKeyDown={(event) => event.key === 'Enter' && handleSendMessage()}
+        placeholder={t('chat.messagePlaceholder')}
+        aria-label={t('chat.message')}
+      />
+      {messageText.trim() && (
+        <button type="button" className="chat-send" onClick={handleSendMessage} aria-label={t('chat.send')}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <path d="M3 11.5 21 3l-8.5 18-2.1-7.4L3 11.5Z" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      )}
     </div>
   );
 };

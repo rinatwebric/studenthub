@@ -1,4 +1,5 @@
 import { Message } from '../../../shared/types';
+import { useI18n } from '../../../shared/i18n';
 
 interface MessageItemProps {
   message: Message;
@@ -10,6 +11,7 @@ interface MessageItemProps {
   isLastInGroup: boolean;
   formatDate: (date?: Date | any) => string;
   formatTime: (date?: Date | any) => string;
+  onOpenImage?: (url: string) => void;
 }
 
 export const MessageItem = ({
@@ -21,55 +23,70 @@ export const MessageItem = ({
   isFirstInGroup,
   isLastInGroup,
   formatDate,
-  formatTime
+  formatTime,
+  onOpenImage
 }: MessageItemProps) => {
+  const { t } = useI18n();
+  const formatFileSize = (bytes?: number) => {
+    if (!bytes || bytes < 0) return t('chat.fileFallback');
+    if (bytes < 1024) return t('chat.bytes', { count: bytes });
+    if (bytes < 1024 * 1024) return t('chat.kb', { count: Math.round(bytes / 1024) });
+    return t('chat.mb', { count: (bytes / (1024 * 1024)).toFixed(1) });
+  };
+
   return (
-    <div>
-      {showDate && message.createdAt && (
-        <div className="my-4 flex justify-center">
-          <span className="rounded-lg bg-[rgba(255,255,255,0.9)] px-3 py-1 text-xs text-gray-500 shadow-sm dark:text-slate-500">
-            {formatDate(message.createdAt)}
-          </span>
-        </div>
-      )}
+  <div>
+    {showDate && message.createdAt && (
+      <div className="chat-date">
+        <span>{formatDate(message.createdAt)}</span>
+      </div>
+    )}
 
-      <div className={`flex ${isOwn ? 'justify-end' : 'justify-start'} ${!isLastInGroup ? 'mb-0.5' : 'mb-2'}`}>
-        <div
-          className={`
-            max-w-[82%] sm:max-w-[70%] px-3.5 py-2 shadow-sm
-            ${isOwn
-              ? `bg-gradient-to-br from-[#3390ec] to-[#2886c6] text-white ${isFirstInGroup ? 'rounded-2xl rounded-br-md' : isLastInGroup ? 'rounded-2xl rounded-tr-md' : 'rounded-2xl rounded-r-md'}`
-              : `bg-white text-gray-900 dark:bg-slate-800 dark:text-slate-100 ${isFirstInGroup ? 'rounded-2xl rounded-bl-md' : isLastInGroup ? 'rounded-2xl rounded-tl-md' : 'rounded-2xl rounded-l-md'}`}
-          `}
-        >
-          {showSenderName && (
-            <p className="mb-1 text-[11px] font-semibold text-[#3390ec] dark:text-sky-300">
-              {senderName}
-            </p>
-          )}
+    <div className={`chat-bubble-row ${isOwn ? 'is-own' : ''}`} style={{ marginBottom: isLastInGroup ? 8 : 2 }}>
+      <div className={`chat-bubble ${isOwn ? 'is-own' : ''} ${message.imageUrl || message.fileUrl ? 'has-media' : ''}`}>
+        {showSenderName && isFirstInGroup && (
+          <p className="chat-bubble-sender">{senderName}</p>
+        )}
 
-          {message.voiceUrl ? (
-            <p className={`text-sm italic ${isOwn ? 'text-blue-100' : 'text-gray-500 dark:text-slate-400'}`}>
-              Голосовое сообщение (медиа отключено)
-            </p>
-          ) : message.imageUrl ? (
-            <p className={`text-sm italic ${isOwn ? 'text-blue-100' : 'text-gray-500 dark:text-slate-400'}`}>
-              Фото (медиа отключено)
-            </p>
-          ) : (
-            <p className={`whitespace-pre-wrap text-[15px] leading-relaxed ${isOwn ? 'text-white' : 'text-gray-900 dark:text-slate-100'}`}>{message.text}</p>
-          )}
-
-          <div className={`mt-1.5 flex items-center gap-1 ${isOwn ? 'justify-end' : 'justify-start'}`}>
-            <span className={`text-[11px] font-medium ${isOwn ? 'text-blue-100' : 'text-gray-400 dark:text-slate-500'}`}>{formatTime(message.createdAt)}</span>
-            {isOwn && (
-              <svg className="h-3.5 w-3.5 text-blue-100" fill="currentColor" viewBox="0 0 20 20">
-                <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+        {message.voiceUrl ? (
+          <p className="meta">{t('chat.voiceDisabled')}</p>
+        ) : message.imageUrl ? (
+          <button
+            type="button"
+            className="chat-image"
+            onClick={() => onOpenImage?.(message.imageUrl!)}
+            aria-label={t('chat.openPhoto')}
+          >
+            <img src={message.imageUrl} alt={t('chat.photoAlt')} loading="lazy" />
+          </button>
+        ) : message.fileUrl ? (
+          <a
+            className="chat-file"
+            href={message.fileUrl}
+            download={message.fileName ?? 'file'}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <span className="chat-file-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
+                <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M14 3v5h5M9 13h6M9 17h4" strokeLinecap="round" />
               </svg>
-            )}
-          </div>
-        </div>
+            </span>
+            <span className="chat-file-main">
+              <span className="chat-file-name">{message.fileName ?? t('chat.fileFallback')}</span>
+              <span className="chat-file-size">{formatFileSize(message.fileSize)}</span>
+            </span>
+          </a>
+        ) : (
+          <p className="chat-bubble-text">{message.text}</p>
+        )}
+
+        {message.text && message.imageUrl && <p className="chat-bubble-text">{message.text}</p>}
+
+        <div className="chat-bubble-time">{formatTime(message.createdAt)}</div>
       </div>
     </div>
+  </div>
   );
 };

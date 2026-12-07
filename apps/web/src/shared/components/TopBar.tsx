@@ -1,92 +1,137 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
+import { Avatar } from './Avatar';
+import { LanguageSwitch } from './LanguageSwitch';
+import { NotificationCenter } from './NotificationCenter';
+import { BrandMark } from './BrandMark';
+import { useI18n } from '../i18n';
+
 type TopBarProps = {
   searchQuery: string;
   onSearchChange: (value: string) => void;
   userName?: string;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
+  onOpenDemo: () => void;
 };
 
-export const TopBar = ({ searchQuery, onSearchChange, userName, theme, onToggleTheme }: TopBarProps) => {
+export const TopBar = ({ searchQuery, onSearchChange, userName, theme, onToggleTheme, onOpenDemo }: TopBarProps) => {
+  const { t } = useI18n();
   const location = useLocation();
-  const isChatsPage = location.pathname.startsWith('/chats');
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const canSearch = location.pathname === '/';
+  const isWide = location.pathname.startsWith('/chats');
+  const [isSearchOpen, setIsSearchOpen] = useState(Boolean(searchQuery));
+  const [isScrolled, setIsScrolled] = useState(false);
+
+  useEffect(() => {
+    const update = () => setIsScrolled(window.scrollY > 4);
+    update();
+    window.addEventListener('scroll', update, { passive: true });
+    return () => window.removeEventListener('scroll', update);
+  }, []);
+
+  useEffect(() => {
+    if (!canSearch) {
+      setIsSearchOpen(false);
+      if (searchQuery) onSearchChange('');
+    }
+  }, [canSearch, searchQuery, onSearchChange]);
+
+  const searchVisible = isSearchOpen && canSearch;
 
   return (
-    <header className="sticky top-0 z-40 bg-white shadow-sm border-b border-gray-100 dark:bg-[#111827] dark:border-slate-800 dark:shadow-none backdrop-blur transition-colors">
-      <div className="flex items-center justify-between px-4 sm:px-6 h-16 max-w-6xl mx-auto">
-        {/* Logo */}
-        <Link to="/" className="flex items-center gap-3">
-          <div className="w-10 h-10 flex items-center justify-center rounded-xl bg-[#3390ec]">
-            <svg className="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
-            </svg>
-          </div>
-          <h1 className="font-extrabold text-[22px] text-gray-900 tracking-tight leading-none dark:text-white pb-0.5">StudentHub</h1>
+    <header className={`topbar ${isScrolled ? 'is-scrolled' : ''}`}>
+      <div className={`topbar-inner ${isWide ? 'is-wide' : ''}`}>
+        <Link to="/" className="topbar-brand" aria-label={t('topbar.brandAria')}>
+          <span className="topbar-logo">
+            <BrandMark className="h-5 w-5" />
+          </span>
+          <span className="topbar-wordmark">StudentHub</span>
         </Link>
 
-        {/* Actions (Right Side) */}
-        <div className="flex items-center gap-1 sm:gap-2">
-          {/* Search Toggle */}
-          {!isChatsPage && (
+        <div className="topbar-actions">
+          {canSearch && (
             <button
-              onClick={() => setIsSearchOpen(!isSearchOpen)}
-              className="p-2.5 rounded-full text-[#4a5568] hover:bg-gray-100 transition-colors dark:text-slate-400 dark:hover:bg-slate-800"
+              type="button"
+              className="topbar-icon"
+              onClick={() => {
+                if (isSearchOpen) onSearchChange('');
+                setIsSearchOpen((open) => !open);
+              }}
+              aria-label={searchVisible ? t('topbar.hideSearch') : t('topbar.search')}
+              aria-expanded={searchVisible}
             >
-              <svg className="w-[22px] h-[22px]" fill="none" stroke="currentColor" strokeWidth={2.2} viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m16 16 5 5" strokeLinecap="round" />
               </svg>
             </button>
           )}
 
-          {/* Theme Toggle */}
           <button
+            type="button"
+            className="topbar-icon demo-trigger"
+            onClick={onOpenDemo}
+            aria-label={t('demo.open')}
+            title={t('demo.open')}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <circle cx="12" cy="12" r="8.5" />
+              <path d="M12 10.5v6M12 7.2h.01" strokeLinecap="round" />
+            </svg>
+          </button>
+
+          <LanguageSwitch />
+
+          <NotificationCenter />
+
+          <button
+            type="button"
+            className="topbar-icon"
             onClick={onToggleTheme}
-            className="p-2.5 rounded-full text-[#4a5568] hover:bg-gray-100 transition-colors dark:text-slate-400 dark:hover:bg-slate-800"
+            aria-label={theme === 'light' ? t('common.darkTheme') : t('common.lightTheme')}
           >
             {theme === 'light' ? (
-              <svg className="w-[22px] h-[22px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
+              <svg className="theme-icon" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                <path d="M20.4 15.4A9 9 0 0 1 8.6 3.6 9 9 0 1 0 20.4 15.4Z" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             ) : (
-              <svg className="w-[22px] h-[22px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
+              <svg className="theme-icon" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" strokeLinecap="round" />
               </svg>
             )}
           </button>
 
-          {/* Avatar Profile */}
-          <Link to={userName ? '/profile' : '/login'} className="ml-1 flex-shrink-0">
-            {userName ? (
-              <div className="w-[42px] h-[42px] rounded-full bg-[#fce7f3] flex items-center justify-center border-[2.5px] border-[#3390ec] text-[#db2777] font-bold text-lg uppercase dark:bg-[#831843]/40 dark:border-[#3a8be0] dark:text-pink-400 shadow-sm overflow-hidden transition hover:scale-105">
-                {userName.charAt(0)}
-              </div>
-            ) : (
-              <div className="w-[42px] h-[42px] rounded-full bg-gray-100 flex items-center justify-center border-[2.5px] border-gray-300 text-gray-400 hover:bg-gray-200 transition-all hover:scale-105 dark:bg-slate-800 dark:border-slate-600 dark:text-slate-400">
-                <svg className="w-5.5 h-5.5" fill="currentColor" viewBox="0 0 24 24">
-                  <path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z" />
-                </svg>
-              </div>
-            )}
+          <Link to="/profile" className="topbar-avatar" aria-label={t('topbar.avatarAria')}>
+            <Avatar name={userName ?? '?'} size={30} />
           </Link>
         </div>
       </div>
 
-      {/* Expandable Search Input */}
-      {isSearchOpen && !isChatsPage && (
-        <div className="px-4 pb-4 sm:px-6 max-w-6xl mx-auto animate-in fade-in slide-in-from-top-1 duration-200">
-          <div className="relative">
-            <svg className="absolute left-3.5 top-1/2 -translate-y-1/2 w-[18px] h-[18px] text-gray-400 dark:text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-            </svg>
-            <input
-              autoFocus
-              value={searchQuery}
-              onChange={(event) => onSearchChange(event.target.value)}
-              placeholder="Поиск по приложению..."
-              className="w-full pl-10 pr-4 py-3 bg-[#f0f2f5] rounded-xl text-[15px] outline-none transition focus:bg-white focus:ring-2 focus:ring-[#3390ec]/40 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-800 dark:focus:ring-[#3a8be0]/40 shadow-sm"
-            />
+      {searchVisible && (
+        <div className="topbar-search-row">
+          <div className="topbar-search-inner">
+            <div className="topbar-search-field">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m16 16 5 5" strokeLinecap="round" />
+              </svg>
+              <input
+                autoFocus
+                value={searchQuery}
+                onChange={(event) => onSearchChange(event.target.value)}
+                placeholder={t('topbar.searchPlaceholder')}
+                aria-label={t('topbar.searchAria')}
+              />
+              {searchQuery && (
+                <button type="button" className="icon-btn" style={{ width: 28, height: 28 }} onClick={() => onSearchChange('')} aria-label={t('topbar.clearSearch')}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                    <path d="M6 18 18 6M6 6l12 12" strokeLinecap="round" />
+                  </svg>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}

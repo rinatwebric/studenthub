@@ -1,263 +1,140 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import {
-  GoogleAuthProvider,
-  createUserWithEmailAndPassword,
-  onAuthStateChanged,
-  sendPasswordResetEmail,
-  signInWithCredential,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut
-} from 'firebase/auth';
-import { Capacitor } from '@capacitor/core';
-import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { Navigate, useLocation } from 'react-router-dom';
-import { auth, db, firebaseConfigured } from './firebase';
+import { Link, Navigate, useLocation } from 'react-router-dom';
+import { doc, getDoc, onSnapshot, updateDoc } from './demo/store';
+import { DEMO_USER_ID } from './demo/seed';
+import { useI18n } from './i18n';
 
-// Тип данных, описывающий профиль студента в системе
 export type UserProfile = {
-  uid: string;         // Уникальный ID пользователя из Firebase Auth
-  name: string;        // Отображаемое имя
-  email: string;       // Электронная почта
-  role: 'Student' | 'Moderator' | 'Admin'; // Ролевая модель доступа
-  group?: string;      // Учебная группа (например, ИВТ-21)
-  faculty?: string;    // Факультет (например, ФИТ)
-  about?: string;      // Информация "о себе"
-  photoURL?: string;   // Ссылка на аватарку, загруженную в Storage
-  hiddenChatIds?: string[]; // Массив ID скрытых/архивных чатов
+  uid: string;
+  name: string;
+  email: string;
+  role: 'Student' | 'Moderator' | 'Admin';
+  group?: string;
+  faculty?: string;
+  about?: string;
+  photoURL?: string;
+  hiddenChatIds?: string[];
 };
 
-// Тип контекста авторизации, предоставляющий методы управления сессией
 type AuthContextValue = {
-  user: UserProfile | null; // Текущий вошедший пользователь или null
-  loading: boolean;        // Флаг загрузки (проверка авторизации при запуске)
-  login: (email: string, password: string) => Promise<void>; // Вход по почте/паролю
-  register: (email: string, password: string, name: string) => Promise<void>; // Регистрация
-  loginWithGoogle: () => Promise<void>; // Кроссплатформенный вход через Google
-  resetPassword: (email: string) => Promise<void>; // Сброс пароля на почту
-  logout: () => Promise<void>; // Выход из аккаунта
-  updateProfile: (payload: Partial<UserProfile>) => Promise<void>; // Обновление данных профиля
+  user: UserProfile | null;
+  loading: boolean;
+  login: (email: string, password: string) => Promise<void>;
+  register: (email: string, password: string, name: string) => Promise<void>;
+  loginWithGoogle: () => Promise<void>;
+  resetPassword: (email: string) => Promise<void>;
+  logout: () => Promise<void>;
+  updateProfile: (payload: Partial<UserProfile>) => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
-// Email администратора из .env — не хранить в репозитории
-const ADMIN_EMAIL = (import.meta.env.VITE_ADMIN_EMAIL ?? '').toLowerCase();
-
-// Приведение строковой роли к строгому типу UserProfile['role']
 const normalizeRole = (role?: string): UserProfile['role'] => {
-  if (role === 'Admin' || role === 'Moderator' || role === 'Student') {
-    return role;
-  }
+  if (role === 'Admin' || role === 'Moderator' || role === 'Student') return role;
   return 'Student';
 };
 
-// Генерация дефолтных значений профиля при первой регистрации
-const profileDefaults = (payload: { uid: string; email: string; name?: string }): UserProfile => ({
-  uid: payload.uid,
-  email: payload.email,
-  name: payload.name ?? payload.email.split('@')[0] ?? 'Пользователь',
-  role: ADMIN_EMAIL && payload.email.toLowerCase() === ADMIN_EMAIL ? 'Admin' : 'Student',
-  group: 'ИВТ-21',
-  faculty: 'ФИТ',
-  about: 'Студент StudentHub',
-  hiddenChatIds: []
+const toProfile = (uid: string, data: Record<string, unknown>): UserProfile => ({
+  uid,
+  name: String(data.name ?? 'Студент'),
+  email: String(data.email ?? ''),
+  role: uid === DEMO_USER_ID ? 'Admin' : normalizeRole(typeof data.role === 'string' ? data.role : undefined),
+  group: typeof data.group === 'string' ? data.group : undefined,
+  faculty: typeof data.faculty === 'string' ? data.faculty : undefined,
+  about: typeof data.about === 'string' ? data.about : undefined,
+  photoURL: typeof data.photoURL === 'string' ? data.photoURL : undefined,
+  hiddenChatIds: Array.isArray(data.hiddenChatIds) ? data.hiddenChatIds.filter((id): id is string => typeof id === 'string') : []
 });
 
-// ensureProfile гарантирует, что в Firestore в коллекции 'users' существует документ для данного пользователя
-const ensureProfile = async (payload: { uid: string; email: string; name?: string }): Promise<UserProfile> => {
-  const ref = doc(db, 'users', payload.uid);
-  const snap = await getDoc(ref);
-  
-  // Если профиля в БД еще нет (первый вход) — создаем его
-  if (!snap.exists()) {
-    const profile = profileDefaults(payload);
-    await setDoc(ref, {
-      ...profile,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp()
-    });
-    return profile;
-  }
-  
-  // Если профиль уже есть — загружаем данные
-  const data = snap.data() as UserProfile & { role?: string };
-  const normalizedRole = normalizeRole(data.role);
-  
-  // Если email совпадает с ADMIN_EMAIL, принудительно даем роль Admin
-  if (ADMIN_EMAIL && payload.email.toLowerCase() === ADMIN_EMAIL && normalizedRole !== 'Admin') {
-    await updateDoc(ref, { role: 'Admin', updatedAt: serverTimestamp() });
-    return { ...data, role: 'Admin' };
-  }
-  
-  // Обновляем роль в БД, если произошли изменения во внешнем источнике
-  if (data.role !== normalizedRole) {
-    await updateDoc(ref, { role: normalizedRole, updatedAt: serverTimestamp() });
-  }
-  return { ...data, role: normalizedRole };
-};
-
-// Провайдер авторизации, оборачивающий React-компоненты
 export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Слушатель изменения состояния авторизации Firebase Auth
   useEffect(() => {
-    if (!firebaseConfigured || !auth || !db) {
-      setLoading(false);
-      return;
-    }
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (!firebaseUser) {
-        setUser(null);
+    let active = true;
+    const profileRef = doc({ __demoDb: true } as const, 'users', DEMO_USER_ID);
+
+    getDoc(profileRef)
+      .then((snapshot) => {
+        if (!active) return;
+        if (snapshot.exists()) {
+          setUser(toProfile(snapshot.id, snapshot.data() ?? {}));
+        }
         setLoading(false);
-        return;
-      }
-      // При наличии сессии подгружаем/создаем профиль в Firestore
-      const profile = await ensureProfile({
-        uid: firebaseUser.uid,
-        email: firebaseUser.email ?? '',
-        name: firebaseUser.displayName ?? undefined
-      });
-      setUser(profile);
-      setLoading(false);
+      })
+      .catch(() => setLoading(false));
+
+    const unsubscribe = onSnapshot(profileRef, (snapshot) => {
+      if (!active || !snapshot.exists()) return;
+      setUser(toProfile(snapshot.id, snapshot.data() ?? {}));
     });
-    return () => unsubscribe();
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
-  // Вход по почте и паролю
-  const login = async (email: string, password: string) => {
-    if (!firebaseConfigured || !auth || !db) {
-      throw new Error('Firebase is not configured. Provide .env values first.');
-    }
-    const cred = await signInWithEmailAndPassword(auth, email, password);
-    const profile = await ensureProfile({
-      uid: cred.user.uid,
-      email: cred.user.email ?? '',
-      name: cred.user.displayName ?? undefined
-    });
-    setUser(profile);
+  // The demo is always signed in. These methods stay in the contract so the
+  // existing auth routes still behave if someone opens them directly.
+  const login = async () => {
+    const snapshot = await getDoc(doc({ __demoDb: true } as const, 'users', DEMO_USER_ID));
+    if (snapshot.exists()) setUser(toProfile(snapshot.id, snapshot.data() ?? {}));
   };
 
-  // Регистрация нового пользователя
-  const register = async (email: string, password: string, name: string) => {
-    if (!firebaseConfigured || !auth || !db) {
-      throw new Error('Firebase is not configured. Provide .env values first.');
+  const register = async (_email: string, _password: string, name: string) => {
+    await login();
+    if (name.trim()) {
+      await updateDoc(doc({ __demoDb: true } as const, 'users', DEMO_USER_ID), { name: name.trim() });
     }
-    const cred = await createUserWithEmailAndPassword(auth, email, password);
-    const profile = await ensureProfile({
-      uid: cred.user.uid,
-      email: cred.user.email ?? '',
-      name
-    });
-    setUser(profile);
   };
 
-  // Вход через аккаунт Google (поддерживает браузер и нативную авторизацию Android/iOS)
   const loginWithGoogle = async () => {
-    if (!firebaseConfigured || !auth || !db) {
-      throw new Error('Firebase is not configured. Provide .env values first.');
-    }
-    let cred;
-
-    // Если приложение запущено на смартфоне (через Capacitor)
-    if (Capacitor.isNativePlatform()) {
-      // Вызываем нативное окно авторизации Google
-      const result = await FirebaseAuthentication.signInWithGoogle({ useCredentialManager: false });
-      const idToken = result.credential?.idToken ?? null;
-      const accessToken = result.credential?.accessToken ?? null;
-
-      if (!idToken && !accessToken) {
-        throw new Error('Google sign-in did not return token.');
-      }
-
-      // Передаем полученные токены в Firebase Auth для авторизации
-      const firebaseCredential = GoogleAuthProvider.credential(idToken, accessToken);
-      cred = await signInWithCredential(auth, firebaseCredential);
-    } else {
-      // Если запущено в обычном браузере, используем всплывающее окно
-      const provider = new GoogleAuthProvider();
-      cred = await signInWithPopup(auth, provider);
-    }
-
-    const profile = await ensureProfile({
-      uid: cred.user.uid,
-      email: cred.user.email ?? '',
-      name: cred.user.displayName ?? undefined
-    });
-    setUser(profile);
+    await login();
   };
 
-  // Сброс пароля (отправка ссылки на email)
-  const resetPassword = async (email: string) => {
-    if (!firebaseConfigured || !auth) {
-      throw new Error('Firebase is not configured. Provide .env values first.');
-    }
-    await sendPasswordResetEmail(auth, email);
-  };
+  const resetPassword = async () => undefined;
 
-  // Выход из системы
   const logout = async () => {
-    if (!firebaseConfigured || !auth) {
-      throw new Error('Firebase is not configured. Provide .env values first.');
-    }
-    if (Capacitor.isNativePlatform()) {
-      try {
-        await FirebaseAuthentication.signOut();
-      } catch {
-        // Игнорируем ошибки нативного выхода и выходим из веб-версии
-      }
-    }
-    await signOut(auth);
     setUser(null);
   };
 
-  // Обновление полей профиля в Firestore
   const updateProfile = async (payload: Partial<UserProfile>) => {
-    if (!user) {
-      return;
-    }
-    if (!firebaseConfigured || !db) {
-      throw new Error('Firebase is not configured. Provide .env values first.');
-    }
-    const ref = doc(db, 'users', user.uid);
-    await updateDoc(ref, { ...payload, updatedAt: serverTimestamp() });
+    if (!user) return;
+    await updateDoc(doc({ __demoDb: true } as const, 'users', user.uid), payload as Record<string, unknown>);
     setUser((current) => (current ? { ...current, ...payload } : current));
   };
 
+  // The demo owner is always an administrator, including for a session that
+  // kept an older stored role after a fast-refresh update.
+  const effectiveUser = useMemo(
+    () => (user && user.uid === DEMO_USER_ID ? { ...user, role: 'Admin' as const } : user),
+    [user]
+  );
+
   const value = useMemo(
-    () => ({ user, loading, login, register, loginWithGoogle, resetPassword, logout, updateProfile }),
-    [user, loading]
+    () => ({ user: effectiveUser, loading, login, register, loginWithGoogle, resetPassword, logout, updateProfile }),
+    [effectiveUser, loading]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };
 
-// Хук для получения контекста авторизации в любом компоненте
 export const useAuth = () => {
   const ctx = useContext(AuthContext);
-  if (!ctx) {
-    throw new Error('useAuth must be used within AuthProvider');
-  }
+  if (!ctx) throw new Error('useAuth must be used within AuthProvider');
   return ctx;
 };
 
-// Компонент-предохранитель (Route Guard), требующий обязательной авторизации для доступа к странице
 export const RequireAuth = ({ children }: { children: JSX.Element }) => {
   const { user, loading } = useAuth();
+  const { t } = useI18n();
   const location = useLocation();
 
   if (loading) {
-    return (
-      <div className="rounded-3xl border border-sand-200/80 bg-white/90 p-6 text-sm text-slate-500 shadow-soft">
-        Загрузка профиля...
-      </div>
-    );
+    return <div className="page-loading">{t('auth.loadingProfile')}</div>;
   }
 
-  // Если пользователь не вошел, перенаправляем его на страницу входа /login
   if (!user) {
     return <Navigate to="/login" state={{ from: location.pathname }} replace />;
   }
@@ -265,7 +142,6 @@ export const RequireAuth = ({ children }: { children: JSX.Element }) => {
   return children;
 };
 
-// Компонент-предохранитель, проверяющий наличие необходимой роли (например, Admin для панели администрирования)
 export const RequireRole = ({
   role,
   children
@@ -274,24 +150,33 @@ export const RequireRole = ({
   children: JSX.Element;
 }) => {
   const { user, loading } = useAuth();
+  const { t } = useI18n();
 
   if (loading) {
-    return (
-      <div className="rounded-3xl border border-sand-200/80 bg-white/90 p-6 text-sm text-slate-500 shadow-soft">
-        Проверяем права доступа...
-      </div>
-    );
+    return <div className="page-loading">{t('auth.checkingAccess')}</div>;
   }
 
-  // Если пользователь не вошел или его роль не соответствует требуемой, доступ блокируется
   if (!user || user.role !== role) {
     return (
-      <div className="rounded-3xl border border-sand-200/80 bg-white/90 p-6 text-sm text-slate-500 shadow-soft">
-        Нет доступа к этой странице.
+      <div className="access-denied">
+        <div className="access-card">
+          <span className="access-icon" aria-hidden="true">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
+              <rect x="5" y="10" width="14" height="10" rx="2" />
+              <path d="M8 10V7a4 4 0 0 1 8 0v3" strokeLinecap="round" />
+              <path d="M12 14v2" strokeLinecap="round" />
+            </svg>
+          </span>
+          <h1 className="access-title">{t('auth.noAccessTitle')}</h1>
+          <p className="access-text">{t('auth.noAccessText')}</p>
+          <div className="access-actions">
+            <Link to="/" className="btn btn-primary">{t('auth.goHome')}</Link>
+            <Link to="/profile" className="btn">{t('auth.profile')}</Link>
+          </div>
+        </div>
       </div>
     );
   }
 
   return children;
 };
-

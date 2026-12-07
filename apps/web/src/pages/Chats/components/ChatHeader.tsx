@@ -1,5 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Chat } from '../../../shared/types';
+import { Avatar } from '../../../shared/components/Avatar';
+import { ConfirmDialog } from '../../../shared/components/ConfirmDialog';
+import { useAuth } from '../../../shared/auth';
+import { useI18n } from '../../../shared/i18n';
+import { usePresence } from '../../../shared/hooks/usePresence';
 
 interface ChatHeaderProps {
   showChatList: boolean;
@@ -21,132 +26,184 @@ export const ChatHeader = ({
   setActiveChatId,
   activeChat,
   getChatAvatar,
-  getChatInitial,
   openAddContactPanel,
   handleStartCall,
   handleClearChatHistory,
   callStatus,
-  handleHangUp,
+  handleHangUp
 }: ChatHeaderProps) => {
+  const { t, plural, formatRelative } = useI18n();
+  const { user } = useAuth();
+  const presence = usePresence();
   const [showChatOptionsMenu, setShowChatOptionsMenu] = useState(false);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const [isTyping, setIsTyping] = useState(false);
+
+  const isPersonal = !activeChat.isGroup && activeChat.members.length <= 2;
+  const peerId = isPersonal ? activeChat.members.find((id) => id !== user?.uid) : undefined;
+  const peer = peerId ? presence[peerId] : undefined;
+
+  useEffect(() => {
+    setIsTyping(false);
+    if (!peerId || !peer?.online) return;
+    let typing = false;
+    const tick = () => {
+      typing = !typing;
+      setIsTyping(typing);
+    };
+    const firstTick = window.setTimeout(tick, 4500);
+    const interval = window.setInterval(tick, 5600);
+    return () => {
+      window.clearTimeout(firstTick);
+      window.clearInterval(interval);
+    };
+  }, [activeChat.id, peerId, peer?.online]);
+
+  const onlineCount = activeChat.members.filter((id) => presence[id]?.online).length;
+  const meta = activeChat.isGroup || activeChat.members.length > 2
+    ? t('presence.members', {
+        members: plural('chatMembers', activeChat.members.length),
+        online: plural('onlineMembers', onlineCount)
+      })
+    : isTyping
+      ? t('presence.typing')
+      : peer?.online
+        ? t('presence.online')
+        : peer?.lastSeen
+          ? t('presence.lastSeen', { time: formatRelative(peer.lastSeen) })
+          : t('presence.offline');
 
   return (
-    <header className="flex items-center gap-3 px-4 py-3 bg-white dark:bg-slate-900 border-b border-gray-200 dark:border-slate-800 shadow-sm relative">
+    <>
+    <header className="chat-head">
       {!showChatList && (
         <button
-          onClick={() => { setShowChatList(true); setActiveChatId(null); }}
-          className="p-1.5 -ml-1.5 lg:hidden text-gray-500 hover:bg-gray-100 rounded-full transition-colors dark:text-slate-400 dark:hover:bg-slate-800"
-          aria-label="Назад к чатам"
+          type="button"
+          onClick={() => {
+            setShowChatList(true);
+            setActiveChatId(null);
+          }}
+          className="icon-btn chat-back"
+          aria-label={t('chat.back')}
         >
-          <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M15 19l-7-7 7-7" />
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <path d="M15 19l-7-7 7-7" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </button>
       )}
 
-      <div className="w-10 h-10 rounded-full bg-[#7c9ecf] overflow-hidden flex items-center justify-center text-white font-medium shrink-0">
-        {getChatAvatar(activeChat) ? (
-          <img src={getChatAvatar(activeChat)} alt={activeChat.title} className="h-full w-full object-cover" />
-        ) : (
-          getChatInitial(activeChat)
+      {getChatAvatar(activeChat) ? (
+        <div className="chat-row-avatar" style={{ width: 40, height: 40, overflow: 'hidden' }}>
+          <img src={getChatAvatar(activeChat)} alt="" className="h-full w-full object-cover" />
+        </div>
+      ) : (
+        <Avatar name={activeChat.title} size={40} />
+      )}
+
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <p className="chat-head-name">{activeChat.title}</p>
+        <p className={`chat-head-meta ${peer?.online || isTyping ? 'is-online' : ''}`}>
+          <span className="presence-dot" aria-hidden="true" />
+          {meta}
+        </p>
+      </div>
+
+      <div className="chat-head-actions">
+        {!activeChat.isGroup && activeChat.members.length <= 2 && callStatus === 'idle' && (
+          <button type="button" onClick={handleStartCall} className="icon-btn" title={t('chat.call')} aria-label={t('chat.call')}>
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <path d="M5 4h3l1.5 4.5-2 1.4a12 12 0 0 0 6.6 6.6l1.4-2L20 16v3a1 1 0 0 1-1 1h-1C10 20 4 14 4 6V5a1 1 0 0 1 1-1Z" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
         )}
-      </div>
-
-      <div className="flex-1">
-        <p className="font-medium text-gray-900 dark:text-slate-100">{activeChat.title}</p>
-        <p className="text-xs text-gray-500 dark:text-slate-500">был(а) в сети недавно</p>
-      </div>
-
-      <div className="flex items-center gap-2 sm:gap-3">
-        {/* ⋮ Chat Options Menu */}
-        <div className="relative">
+        <div style={{ position: 'relative' }}>
           <button
+            type="button"
             onClick={() => setShowChatOptionsMenu((prev) => !prev)}
-            onBlur={(e) => {
-              if (!e.currentTarget.parentElement?.contains(e.relatedTarget as Node)) {
+            onBlur={(event) => {
+              if (!event.currentTarget.parentElement?.contains(event.relatedTarget as Node)) {
                 setTimeout(() => setShowChatOptionsMenu(false), 150);
               }
             }}
-            className={`w-9 h-9 rounded-full flex items-center justify-center transition-all active:scale-90 ${showChatOptionsMenu
-              ? 'bg-[#3390ec]/15 text-[#3390ec] dark:bg-blue-500/20 dark:text-blue-400 scale-95'
-              : 'hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-500 dark:text-slate-400'
-              }`}
-            title="Меню чата"
-            aria-label="Меню чата"
+            className="icon-btn"
+            title={t('chat.menu')}
+            aria-label={t('chat.menu')}
           >
-            <svg
-              className={`w-5 h-5 transition-transform duration-200 ${showChatOptionsMenu ? 'rotate-90' : 'rotate-0'}`}
-              fill="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <circle cx="12" cy="5" r="1.5" />
-              <circle cx="12" cy="12" r="1.5" />
-              <circle cx="12" cy="19" r="1.5" />
+            <svg width="18" height="18" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="5" r="1.4" />
+              <circle cx="12" cy="12" r="1.4" />
+              <circle cx="12" cy="19" r="1.4" />
             </svg>
           </button>
 
           {showChatOptionsMenu && (
-            <div
-              className="absolute right-0 top-11 z-50 w-48 bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-gray-100 dark:border-slate-700/60 overflow-hidden"
-              style={{ animation: 'menuSlideIn 0.15s ease-out' }}
-            >
+            <div className="chat-menu">
               {(activeChat.isGroup || activeChat.members.length > 2) && (
                 <button
+                  type="button"
                   onClick={() => {
                     setShowChatOptionsMenu(false);
                     openAddContactPanel();
                   }}
-                  className="w-full flex items-center gap-3 px-4 py-3 text-[13.5px] text-gray-700 dark:text-slate-200 hover:bg-gray-50 dark:hover:bg-slate-800/60 transition-colors"
                 >
-                  <svg className="w-4 h-4 text-gray-500 dark:text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                    <path d="M12 5v14M5 12h14" strokeLinecap="round" />
                   </svg>
-                  <span className="font-medium">Добавить контакт</span>
+                  {t('chat.addContact')}
                 </button>
               )}
 
-              {(!activeChat.isGroup && activeChat.members.length <= 2) && (
+              {!activeChat.isGroup && activeChat.members.length <= 2 && (
                 <button
+                  type="button"
                   onClick={() => {
                     setShowChatOptionsMenu(false);
                     handleStartCall();
                   }}
-                  className="w-full flex items-center gap-3 px-4 py-3 text-[13.5px] text-gray-700 dark:text-slate-200 hover:bg-gray-50 dark:hover:bg-slate-800/60 transition-colors"
                 >
-                  <svg className="w-4 h-4 text-gray-500 dark:text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" />
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                    <path d="M5 4h3l1.5 4.5-2 1.4a12 12 0 0 0 6.6 6.6l1.4-2L20 16v3a1 1 0 0 1-1 1h-1C10 20 4 14 4 6V5a1 1 0 0 1 1-1Z" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
-                  <span className="font-medium">Позвонить</span>
+                  {t('chat.call')}
                 </button>
               )}
 
-              <div className="h-px bg-gray-100 dark:bg-slate-700/60 mx-3" />
-
               <button
+                type="button"
                 onClick={() => {
                   setShowChatOptionsMenu(false);
-                  handleClearChatHistory();
+                  setConfirmClearHistory(true);
                 }}
-                className="w-full flex items-center gap-3 px-4 py-3 text-[13.5px] text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors"
+                style={{ color: 'var(--negative)' }}
               >
-                <svg className="w-4 h-4 text-red-500/80 dark:text-red-400/80" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                  <path d="M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
-                <span className="font-medium">Очистить историю</span>
+                {t('chat.clearHistory')}
               </button>
             </div>
           )}
         </div>
 
         {callStatus !== 'idle' && (
-          <button
-            onClick={handleHangUp}
-            className="px-3 py-1 rounded-full border border-red-200 bg-red-50 text-xs font-semibold text-red-600"
-          >
-            Завершить
+          <button type="button" className="btn btn-danger btn-sm" onClick={handleHangUp}>
+            {t('chat.end')}
           </button>
         )}
       </div>
     </header>
+
+    <ConfirmDialog
+      open={confirmClearHistory}
+      title={t('chat.clearTitle')}
+      description={t('chat.clearText')}
+      confirmLabel={t('chat.clear')}
+      onConfirm={() => {
+        setConfirmClearHistory(false);
+        handleClearChatHistory();
+      }}
+      onClose={() => setConfirmClearHistory(false)}
+    />
+    </>
   );
 };

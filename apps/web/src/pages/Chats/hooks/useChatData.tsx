@@ -5,7 +5,6 @@ import {
   collection,
   deleteDoc,
   doc,
-  endAt,
   getDoc,
   getDocs,
   limit,
@@ -14,14 +13,14 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  startAt,
   Timestamp,
   updateDoc,
   where
-} from 'firebase/firestore';
-import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
+} from '../../../shared/demo/store';
+import { getDownloadURL, ref as storageRef, uploadBytes } from '../../../shared/demo/storage';
 import { db, storage } from '../../../shared/firebase';
 import { useAuth } from '../../../shared/auth';
+import { useI18n } from '../../../shared/i18n';
 import { Chat, Contact, Message, AccountResult } from '../../../shared/types';
 
 // Функция для исправления испорченной кодировки (кракозябр), которая может возникать 
@@ -69,13 +68,14 @@ const sanitizeMojibake = (value: string): string => {
 
 const MESSAGES_LIMIT = 80;
 const USER_SEARCH_LIMIT = 15;
+const MAX_ATTACHMENT_BYTES = 3 * 1024 * 1024;
 
-const mapUserToContact = (id: string, data: { name?: string; email?: string; photoURL?: string }): Contact => {
+const mapUserToContact = (id: string, data: { name?: string; email?: string; photoURL?: string }, fallback: string): Contact => {
   const safeName = sanitizeMojibake(data.name ?? '');
   const safeEmail = sanitizeMojibake(data.email ?? '');
   return {
     id,
-    name: safeName || (safeEmail ? safeEmail.split('@')[0] : 'Пользователь'),
+    name: safeName || (safeEmail ? safeEmail.split('@')[0] : fallback),
     email: safeEmail,
     photoURL: data.photoURL
   };
@@ -85,6 +85,7 @@ const mapUserToContact = (id: string, data: { name?: string; email?: string; pho
 export const useChatData = () => {
   // Получаем текущего авторизованного пользователя и функцию обновления его профиля из контекста
   const { user, updateProfile } = useAuth();
+  const { t, formatDate: localeDate, formatTime: localeTime } = useI18n();
   
   // Список ID чатов, которые пользователь скрыл (удалил из своего списка видимых)
   const hiddenChatIds = user?.hiddenChatIds ?? [];
@@ -176,6 +177,31 @@ export const useChatData = () => {
   const imageInputRef = useRef<HTMLInputElement | null>(null); // Ссылка на input выбора картинки
   const loadedProfileIdsRef = useRef<Set<string>>(new Set());
 
+  // Все контакты кампуса для нового чата / группы: не заставляем угадывать email.
+  useEffect(() => {
+    if (!user || (!showAccountSearch && !showGroupCreate && newChatEmail !== 'new')) return;
+    let cancelled = false;
+    getDocs(query(collection(db, 'users'), orderBy('name'), limit(USER_SEARCH_LIMIT)))
+      .then((snapshot) => {
+        if (cancelled) return;
+        setAccountResults(
+          snapshot.docs
+            .filter((docSnap) => docSnap.id !== user.uid)
+            .map((docSnap) => {
+              const contact = mapUserToContact(docSnap.id, docSnap.data() as { name?: string; email?: string; photoURL?: string }, t('profile.userFallback'));
+              return { id: contact.id, name: contact.name, email: contact.email, photoURL: contact.photoURL };
+            })
+        );
+        setAccountNotice('');
+      })
+      .catch(() => {
+        if (!cancelled) setAccountNotice(t('chat.contactsLoadError'));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, showAccountSearch, showGroupCreate, newChatEmail]);
+
   // Эффект отслеживания изменения ширины экрана для адаптивной верстки
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -215,7 +241,7 @@ export const useChatData = () => {
         return {
           id: docSnap.id,
           ...data,
-          title: sanitizeMojibake(data.title ?? "") || 'Чат',
+          title: sanitizeMojibake(data.title ?? '') || t('chat.chatFallback'),
           lastMessage: sanitizeMojibake(data.lastMessage ?? ""),
           updatedAt: data.updatedAt instanceof Timestamp ? data.updatedAt.toDate() : undefined
         };
@@ -235,7 +261,7 @@ export const useChatData = () => {
       }
     }, (error) => {
       console.error('Chats snapshot error:', error);
-      setNotice('Не удалось загрузить чаты');
+      setNotice(t('chat.chatsLoadError'));
     });
     return () => unsubscribe();
   }, [user, activeChatId, isDesktop, showChatList, hiddenChatIds]);
@@ -258,7 +284,7 @@ export const useChatData = () => {
       missingIds.map(async (memberId) => {
         const snap = await getDoc(doc(db, 'users', memberId));
         if (!snap.exists()) return null;
-        return mapUserToContact(snap.id, snap.data() as { name?: string; email?: string; photoURL?: string });
+        return mapUserToContact(snap.id, snap.data() as { name?: string; email?: string; photoURL?: string }, t('profile.userFallback'));
       })
     ).then((loaded) => {
       if (cancelled) return;
@@ -319,7 +345,7 @@ export const useChatData = () => {
         const data = docSnap.data() as { callerId: string; chatId: string };
         setIncomingCall({ id: docSnap.id, callerId: data.callerId, chatId: data.chatId });
         setCallStatus('ringing');
-        setCallNotice('Входящий звонок...');
+        setCallNotice(t('chat.incomingNotice'));
       }
     });
     return () => unsubscribe();
@@ -327,7 +353,9 @@ export const useChatData = () => {
 
   // Скроллинг вниз при получении новых сообщений
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    messagesEndRef.current?.scrollIntoView({
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+    });
   }, [messages]);
 
   // Мемоизированный объект активного чата
@@ -364,14 +392,14 @@ export const useChatData = () => {
 
   // Получение имени участника чата
   const getMemberName = (memberId: string): string => {
-    if (memberId === user?.uid) return user?.name || 'Вы';
-    return contactById.get(memberId)?.name || 'Пользователь';
+    if (memberId === user?.uid) return user?.name || t('chat.you');
+    return contactById.get(memberId)?.name || t('profile.userFallback');
   };
 
   // Форматирование времени (чч:мм)
   const formatTime = (date?: Date) => {
     if (!date) return '';
-    return date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    return localeTime(date);
   };
 
   // Красивое форматирование даты (Сегодня, Вчера или ДД Месяц)
@@ -380,9 +408,9 @@ export const useChatData = () => {
     const today = new Date();
     const yesterday = new Date(today);
     yesterday.setDate(yesterday.getDate() - 1);
-    if (date.toDateString() === today.toDateString()) return 'Сегодня';
-    if (date.toDateString() === yesterday.toDateString()) return 'Вчера';
-    return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+    if (date.toDateString() === today.toDateString()) return t('time.today');
+    if (date.toDateString() === yesterday.toDateString()) return t('time.yesterday');
+    return localeDate(date, { day: 'numeric', month: 'long' });
   };
 
   // Форматирование длительности (минуты:секунды)
@@ -415,9 +443,14 @@ export const useChatData = () => {
   // Отправка картинки: загружает в Firebase Storage, получает публичный URL и отправляет сообщение с imageUrl
   const handleSendImage = async (file: File) => {
     if (!user || !activeChatId || !storage) {
-      setNotice('Хранилище не настроено.');
+      setNotice(t('chat.storageMissing'));
       return;
     }
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      setNotice(t('chat.photoTooLarge'));
+      return;
+    }
+    setNotice(t('chat.sendingPhoto'));
     try {
       // Создаем ссылку на файл в Storage по пути `chat-images/{chatId}/{timestamp}-{filename}`
       const fileRef = storageRef(storage, `chat-images/${activeChatId}/${Date.now()}-${file.name}`);
@@ -435,114 +468,51 @@ export const useChatData = () => {
       // Обновляем превью последнего сообщения в чате
       const recipientId = activeChat?.members.find((memberId) => memberId !== user.uid);
       await updateDoc(doc(db, 'chats', activeChatId), {
-        lastMessage: 'Фото',
+        lastMessage: t('chat.lastPhoto'),
         updatedAt: serverTimestamp(),
         ...(recipientId ? { members: arrayUnion(user.uid, recipientId) } : {})
       });
+      setNotice('');
     } catch (error) {
       console.error('Image send error:', error);
-      setNotice('Не удалось отправить фото');
+      setNotice(t('chat.photoSendError'));
     }
   };
 
-  // Создание нового чата один-на-один по email адресу пользователя
-  const handleCreateChat = async () => {
-    if (!user || !newChatEmail.trim() || !user.email) {
-      setNotice(!newChatEmail.trim() ? 'Введите почту пользователя' : 'У вашего аккаунта нет email');
+  // Отправка любого файла: документ, архив, аудио и т.д.
+  const handleSendFile = async (file: File) => {
+    if (!user || !activeChatId || !storage) {
+      setNotice(t('chat.storageMissing'));
       return;
     }
-    const email = newChatEmail.trim().toLowerCase();
-    if (email === user.email.toLowerCase()) {
-      setNotice('Нельзя создать чат с самим собой');
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      setNotice(t('chat.fileTooLarge'));
       return;
     }
-    setNotice('Ищем пользователя...');
+    setNotice(t('chat.sendingFile'));
     try {
-      // Ищем в Firestore пользователя с таким email
-      const usersQuery = query(collection(db, 'users'), where('email', '==', email));
-      const snapshot = await getDocs(usersQuery);
-      if (snapshot.empty) {
-        setNotice('Пользователь не найден');
-        return;
-      }
-      const target = snapshot.docs[0];
-      const targetId = target.id;
-      // Если чат уже существует, просто делаем его активным
-      const existingChat = chats.find(c => !c.isGroup && c.members.length === 2 && c.members.includes(user.uid) && c.members.includes(targetId));
-      if (existingChat) {
-        setActiveChatId(existingChat.id);
-        setNewChatEmail('');
-        setNotice('');
-        setShowChatList(false);
-        return;
-      }
-      // Создаем новый документ чата в коллекции `chats`
-      const chatDoc = await addDoc(collection(db, 'chats'), {
-        title: sanitizeMojibake(target.data().name ?? email),
-        members: [user.uid, targetId],
-        updatedAt: serverTimestamp(),
-        createdAt: serverTimestamp(),
-        lastMessage: ''
+      const fileRef = storageRef(storage, `chat-files/${activeChatId}/${Date.now()}-${file.name}`);
+      await uploadBytes(fileRef, file);
+      const fileUrl = await getDownloadURL(fileRef);
+      await addDoc(collection(db, 'chats', activeChatId, 'messages'), {
+        senderId: user.uid,
+        text: '',
+        fileUrl,
+        fileName: file.name,
+        fileSize: file.size,
+        fileType: file.type,
+        createdAt: serverTimestamp()
       });
-      setActiveChatId(chatDoc.id);
-      setNewChatEmail('');
+      const recipientId = activeChat?.members.find((memberId) => memberId !== user.uid);
+      await updateDoc(doc(db, 'chats', activeChatId), {
+        lastMessage: t('chat.lastFile', { name: file.name }),
+        updatedAt: serverTimestamp(),
+        ...(recipientId ? { members: arrayUnion(user.uid, recipientId) } : {})
+      });
       setNotice('');
-      setShowChatList(false);
     } catch (error) {
-      console.error('Create chat error:', error);
-      setNotice('Ошибка создания чата');
-    }
-  };
-
-  // Поиск пользователей в Firestore по email или префиксу имени (без подписки на всю коллекцию)
-  const handleAccountSearch = async () => {
-    const term = accountQuery.trim();
-    if (!term || !user) {
-      setAccountNotice('Введите имя или email');
-      setAccountResults([]);
-      return;
-    }
-    setAccountNotice('Ищем...');
-    try {
-      let snapshot;
-      if (term.includes('@')) {
-        snapshot = await getDocs(
-          query(collection(db, 'users'), where('email', '==', term.toLowerCase()), limit(USER_SEARCH_LIMIT))
-        );
-      } else {
-        snapshot = await getDocs(
-          query(
-            collection(db, 'users'),
-            orderBy('name'),
-            startAt(term),
-            endAt(`${term}\uf8ff`),
-            limit(USER_SEARCH_LIMIT)
-          )
-        );
-      }
-      const termLower = term.toLowerCase();
-      const results = snapshot.docs
-        .filter((docSnap) => docSnap.id !== user.uid)
-        .map((docSnap) => {
-          const contact = mapUserToContact(docSnap.id, docSnap.data() as { name?: string; email?: string; photoURL?: string });
-          return {
-            id: contact.id,
-            name: contact.name,
-            email: contact.email,
-            photoURL: contact.photoURL
-          };
-        })
-        .filter(
-          (item) =>
-            item.name.toLowerCase().includes(termLower) ||
-            item.email.toLowerCase().includes(termLower)
-        );
-      setAccountResults(results);
-      setAccountNotice(results.length ? '' : 'Пользователь не найден');
-    } catch (error) {
-      console.error('Account search error:', error);
-      setAccountResults([]);
-      setAccountNotice('Ошибка поиска');
+      console.error('File send error:', error);
+      setNotice(t('chat.fileSendError'));
     }
   };
 
@@ -551,14 +521,16 @@ export const useChatData = () => {
     setShowChatList(true);
     setShowAccountSearch(true);
     setShowGroupCreate(false);
+    setNewChatEmail('');
     setAccountSearchMode(activeChat && (activeChat.isGroup || activeChat.members.length > 2) ? 'group' : 'chat');
     setAccountNotice('');
+    setAccountQuery('');
     setAccountResults([]);
   };
 
   // Скрытие (мягкое удаление) контакта/чата. Чат добавляется в список `hiddenChatIds` в профиле пользователя.
   const handleRemoveContact = async (chatId: string) => {
-    if (!user || !updateProfile || !window.confirm('Удалить контакт?')) return;
+    if (!user || !updateProfile) return;
     const nextHidden = Array.from(new Set([...(user.hiddenChatIds ?? []), chatId]));
     try {
       await updateProfile({ hiddenChatIds: nextHidden });
@@ -569,7 +541,7 @@ export const useChatData = () => {
       }
     } catch (error) {
       console.error('Не удалось скрыть контакт', error);
-      window.alert('Не удалось скрыть контакт');
+      setNotice(t('chat.hideError'));
     }
   };
 
@@ -578,17 +550,17 @@ export const useChatData = () => {
     if (!user) return;
     const title = groupTitle.trim();
     if (!title) {
-      setGroupNotice('Введите название группы');
+      setGroupNotice(t('chat.groupNameRequired'));
       return;
     }
     // Парсим введенные емейлы
     const rawEmails = groupEmails.split(/[\s,;]+/).map(i => i.trim().toLowerCase()).filter(Boolean);
     const participantEmails = Array.from(new Set(rawEmails)).filter(e => e !== user.email?.toLowerCase());
     if (participantEmails.length < 2) {
-      setGroupNotice('Для группы нужно минимум 2 участника');
+      setGroupNotice(t('chat.groupNeedMembers'));
       return;
     }
-    setGroupNotice('Ищем участников...');
+    setGroupNotice(t('chat.groupSearching'));
     try {
       // Резолвим uid пользователей по их email адресам
       const resolved = await Promise.all(participantEmails.map(async e => {
@@ -599,7 +571,7 @@ export const useChatData = () => {
       const found = resolved.filter((item): item is { id: string; email: string } => !!item);
       if (found.length !== participantEmails.length) {
         const foundEmails = new Set(found.map(i => i.email));
-        setGroupNotice(`Пользователи не найдены: ${participantEmails.filter(e => !foundEmails.has(e)).join(', ')}`);
+        setGroupNotice(t('chat.groupUsersMissing', { users: participantEmails.filter(e => !foundEmails.has(e)).join(', ') }));
         return;
       }
       const memberIds = Array.from(new Set([user.uid, ...found.map(i => i.id)]));
@@ -619,7 +591,7 @@ export const useChatData = () => {
       setShowChatList(false);
     } catch (error) {
       console.error('Create group chat error:', error);
-      setGroupNotice('Ошибка создания группового чата');
+      setGroupNotice(t('chat.groupCreateError'));
     }
   };
 
@@ -646,7 +618,7 @@ export const useChatData = () => {
       recordingIntervalRef.current = setInterval(() => setRecordingTime(p => p + 1), 1000);
     } catch (error) {
       console.error('Error accessing microphone:', error);
-      setNotice('Нет доступа к микрофону');
+      setNotice(t('chat.micUnavailable'));
     }
   };
 
@@ -663,7 +635,7 @@ export const useChatData = () => {
   const sendVoiceMessage = async () => {
     if (!user || !activeChatId || !recordingBlob) return;
     if (!storage) {
-      setNotice('Хранилище не настроено.');
+      setNotice(t('chat.storageMissing'));
       return;
     }
     try {
@@ -679,7 +651,7 @@ export const useChatData = () => {
       });
       const recipientId = activeChat?.members.find((m) => m !== user.uid);
       await updateDoc(doc(db, 'chats', activeChatId), {
-        lastMessage: `Голосовое (${recordingTime}с)`,
+        lastMessage: t('chat.lastVoice', { seconds: recordingTime }),
         updatedAt: serverTimestamp(),
         ...(recipientId ? { members: arrayUnion(user.uid, recipientId) } : {})
       });
@@ -687,7 +659,7 @@ export const useChatData = () => {
       setRecordingTime(0);
     } catch (error) {
       console.error('Error sending voice message:', error);
-      setNotice('Ошибка отправки голосового');
+      setNotice(t('chat.voiceSendError'));
     }
   };
 
@@ -696,7 +668,7 @@ export const useChatData = () => {
     if (message.voiceUrl && audioRef.current) {
       audioRef.current.src = message.voiceUrl;
       audioRef.current.onerror = () => {
-        setNotice('Ошибка воспроизведения аудио');
+        setNotice(t('chat.audioPlayError'));
         setPlayingVoiceId(null);
         setWaveformBars(Array(20).fill(0));
       };
@@ -739,7 +711,7 @@ export const useChatData = () => {
       }
       audioRef.current.play()
         .then(() => setPlayingVoiceId(message.id))
-        .catch(() => setNotice('Не удалось воспроизвести голосовое'));
+        .catch(() => setNotice(t('chat.voicePlayError')));
     }
   };
 
@@ -781,7 +753,7 @@ export const useChatData = () => {
     }
     setCallStatus('idle');
     setIncomingCall(null);
-    setCallNotice('Звонок завершён');
+    setCallNotice(t('chat.callEnded'));
     setIsMicMuted(false);
     setIsSpeakerOn(true);
     if (callId) {
@@ -846,23 +818,23 @@ export const useChatData = () => {
   // 4. Подписывается на SDP Answer от собеседника и на коллекцию `answerCandidates` для ICE кандидатов.
   const handleStartCall = async () => {
     if (!user || !activeChat || callStatus !== 'idle' || activeChat.members.length !== 2) {
-      if (activeChat?.members.length !== 2) setCallNotice('Звонки доступны только в личных чатах');
+      if (activeChat?.members.length !== 2) setCallNotice(t('chat.callPersonalOnly'));
       return;
     }
     try {
       const calleeId = activeChat.members.find(m => m !== user.uid);
-      if (!calleeId) throw new Error('Собеседник не найден');
+      if (!calleeId) throw new Error(t('chat.callPeerMissing'));
       const callRef = doc(db, 'calls', activeChat.id);
       
       let localStream: MediaStream;
       try {
         if (!navigator.mediaDevices) {
-          throw new Error('Микрофон недоступен: откройте сайт через HTTPS или localhost');
+          throw new Error(t('chat.callHttps'));
         }
         localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
       } catch (err: any) {
         console.error('Microphone access denied or error:', err);
-        throw new Error(`Нет доступа к микрофону: ${err.message || err.name || err}`);
+        throw new Error(t('chat.callMicDenied', { error: err.message || err.name || err }));
       }
       
       const pc = createPeerConnection();
@@ -898,11 +870,11 @@ export const useChatData = () => {
         });
       } catch (err: any) {
         console.error('Firestore setDoc call error:', err);
-        throw new Error(`Ошибка базы данных Firestore: ${err.message || err.code || err}`);
+        throw new Error(t('chat.callDbError', { error: err.message || err.code || err }));
       }
       
       setCallStatus('calling');
-      setCallNotice('Звоним...');
+      setCallNotice(t('chat.callStarting'));
       
       // Слушаем изменения звонка: когда собеседник примет звонок и запишет SDP Answer, мы установим его
       callUnsubRef.current = onSnapshot(callRef, (s) => {
@@ -914,11 +886,11 @@ export const useChatData = () => {
             .then(() => { 
               flushPendingIceCandidates(); 
               setCallStatus('active'); 
-              setCallNotice('Разговор...');
+              setCallNotice(t('chat.callTalking'));
             })
             .catch(err => {
               console.error('Failed to set remote description (answer):', err);
-              setCallNotice(`Ошибка WebRTC: ${err.message || err}`);
+              setCallNotice(t('chat.callWebrtcError', { error: err.message || err }));
             })
             .finally(() => applyingRemoteDescriptionRef.current = false);
         }
@@ -931,7 +903,7 @@ export const useChatData = () => {
       
     } catch (error: any) {
       console.error('Failed to start call:', error);
-      setCallNotice(`Ошибка запуска звонка: ${error.message || error}`);
+      setCallNotice(t('chat.callStartError', { error: error.message || error }));
       cleanupCall();
     }
   };
@@ -948,14 +920,14 @@ export const useChatData = () => {
       const callRef = doc(db, 'calls', incomingCall.id);
       const s = await getDoc(callRef);
       const d = s.data() as any;
-      if (!d?.offer) throw new Error('Данные вызова отсутствуют в базе');
+      if (!d?.offer) throw new Error(t('chat.callDataMissing'));
       
       let localStream: MediaStream;
       try {
         localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
       } catch (err: any) {
         console.error('Microphone access denied or error:', err);
-        throw new Error(`Нет доступа к микрофону: ${err.message || err.name || err}`);
+        throw new Error(t('chat.callMicDenied', { error: err.message || err.name || err }));
       }
       
       const pc = createPeerConnection();
@@ -977,7 +949,7 @@ export const useChatData = () => {
         await pc.setRemoteDescription(new RTCSessionDescription(d.offer));
       } catch (err: any) {
         console.error('Failed to set remote offer description:', err);
-        throw new Error(`Ошибка WebRTC SDP: ${err.message || err}`);
+        throw new Error(t('chat.callSdpError', { error: err.message || err }));
       }
       
       flushPendingIceCandidates();
@@ -995,11 +967,11 @@ export const useChatData = () => {
         });
       } catch (err: any) {
         console.error('Firestore updateDoc call error:', err);
-        throw new Error(`Ошибка обновления статуса звонка: ${err.message || err.code || err}`);
+        throw new Error(t('chat.callStatusError', { error: err.message || err.code || err }));
       }
       
       setCallStatus('active');
-      setCallNotice('Разговор...');
+      setCallNotice(t('chat.callTalking'));
       
       // Следим, не повесил ли трубку собеседник
       callUnsubRef.current = onSnapshot(callRef, (s2) => { 
@@ -1013,7 +985,7 @@ export const useChatData = () => {
       
     } catch (error: any) {
       console.error('Failed to accept call:', error);
-      setCallNotice(`Ошибка принятия звонка: ${error.message || error}`);
+      setCallNotice(t('chat.callAcceptError', { error: error.message || error }));
       cleanupCall(incomingCall.id);
     }
   };
@@ -1024,7 +996,7 @@ export const useChatData = () => {
 
   // Полная очистка переписки в активном чате (удаление всех документов сообщений из подколлекции)
   const handleClearChatHistory = async () => {
-    if (!activeChatId || !window.confirm('Очистить историю чата?')) return;
+    if (!activeChatId) return;
     try {
       const q = await getDocs(collection(db, 'chats', activeChatId, 'messages'));
       // Удаляем каждое сообщение по очереди
@@ -1091,6 +1063,8 @@ export const useChatData = () => {
       setActiveChatId(existing.id); 
       setShowChatList(false); 
       setShowAccountSearch(false); 
+      setShowGroupCreate(false);
+      setNewChatEmail('');
       return; 
     }
     try {
@@ -1105,7 +1079,56 @@ export const useChatData = () => {
       setActiveChatId(docRef.id); 
       setShowChatList(false); 
       setShowAccountSearch(false);
+      setShowGroupCreate(false);
+      setNewChatEmail('');
     } catch {}
+  };
+
+  // Открыть/создать личный чат по id пользователя (переход из профиля).
+  const openChatWithUserId = async (targetId: string) => {
+    if (!user || !targetId || targetId === user.uid) return;
+    const existingLocal = chats.find(
+      (chat) => !chat.isGroup && chat.members.length === 2 && chat.members.includes(user.uid) && chat.members.includes(targetId)
+    );
+    if (existingLocal) {
+      setActiveChatId(existingLocal.id);
+      setShowChatList(false);
+      return;
+    }
+    try {
+      const userChats = await getDocs(query(collection(db, 'chats'), where('members', 'array-contains', user.uid)));
+      const existing = userChats.docs.find((docSnap) => {
+        const data = docSnap.data() as { members?: string[]; isGroup?: boolean };
+        return !data.isGroup && data.members?.length === 2 && data.members.includes(targetId);
+      });
+      if (existing) {
+        setActiveChatId(existing.id);
+        setShowChatList(false);
+        return;
+      }
+      const targetSnapshot = await getDoc(doc(db, 'users', targetId));
+      if (!targetSnapshot.exists()) {
+        setNotice(t('chat.userNotFound'));
+        return;
+      }
+      const target = mapUserToContact(
+        targetSnapshot.id,
+        targetSnapshot.data() as { name?: string; email?: string; photoURL?: string },
+        t('profile.userFallback')
+      );
+      const chatDoc = await addDoc(collection(db, 'chats'), {
+        title: target.name,
+        members: [user.uid, target.id],
+        updatedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        lastMessage: ''
+      });
+      setActiveChatId(chatDoc.id);
+      setShowChatList(false);
+    } catch (error) {
+      console.error('Open chat with user error:', error);
+      setNotice(t('chat.openError'));
+    }
   };
 
   // Получение читаемого названия чата (для личного чата возвращает имя собеседника)
@@ -1126,9 +1149,9 @@ export const useChatData = () => {
     messagesEndRef, imageInputRef, audioRef, remoteAudioRef,
     activeChat, callingPartner, isChatOpen, isGroupChat,
     getChatAvatar, getChatInitial, getMemberName, formatTime, formatDate, formatDuration,
-    handleSendMessage, handleSendImage, handleCreateChat, handleAccountSearch, openAddContactPanel, handleRemoveContact,
+    handleSendMessage, handleSendImage, handleSendFile, openAddContactPanel, handleRemoveContact,
     handleCreateGroupChat, startRecording, stopRecording, sendVoiceMessage, playVoiceMessage, stopVoiceMessage,
     handleStartCall, handleAcceptCall, handleDeclineCall, handleHangUp, toggleMic, toggleSpeaker, handleAddContact, getChatName,
-    startLongPress, cancelLongPress, openChatWithAccount, longPressTriggeredRef, handleClearChatHistory
+    startLongPress, cancelLongPress, openChatWithAccount, openChatWithUserId, longPressTriggeredRef, handleClearChatHistory
   };
 };

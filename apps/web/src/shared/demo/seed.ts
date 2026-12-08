@@ -5,6 +5,9 @@ export const DEMO_USER_ID = 'user-rinat';
 
 type DocData = Record<string, unknown>;
 
+const ruToEn = new Map<string, string>();
+const enToRu = new Map<string, string>();
+
 const tsAgo = (minutes: number) => Timestamp.fromMillis(Date.now() - minutes * 60_000);
 
 const daysFromNow = (days: number, hours: number, minutes: number) => {
@@ -20,7 +23,13 @@ const daysFromNow = (days: number, hours: number, minutes: number) => {
  */
 export const createSeedDocs = (locale: Locale = 'ru'): Record<string, DocData> => {
   const docs: Record<string, DocData> = {};
-  const localize = (ru: string, en: string) => (locale === 'en' ? en : ru);
+  const localize = (ru: string, en: string) => {
+    if (ru !== en) {
+      ruToEn.set(ru, en);
+      enToRu.set(en, ru);
+    }
+    return locale === 'en' ? en : ru;
+  };
 
   const group21 = localize('ИВТ-21', 'CS-21');
   const group22 = localize('ИВТ-22', 'CS-22');
@@ -540,3 +549,35 @@ export const createSeedDocs = (locale: Locale = 'ru'): Record<string, DocData> =
 
   return docs;
 };
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
+
+/**
+ * Seed strings are generated once in one language. When the UI language
+ * changes, translate only values that exactly match known seed strings; keep
+ * user-created content untouched.
+ */
+export const translateSeedValue = <T>(value: T, locale: Locale): T => {
+  const map = locale === 'en' ? ruToEn : enToRu;
+  if (typeof value === 'string') return (map.get(value) ?? value) as T;
+  if (Array.isArray(value)) return value.map((item) => translateSeedValue(item, locale)) as T;
+  if (isPlainObject(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, translateSeedValue(item, locale)])
+    ) as T;
+  }
+  return value;
+};
+
+export const translateSeedKey = (key: string, locale: Locale) => {
+  const map = locale === 'en' ? ruToEn : enToRu;
+  return key
+    .split('/')
+    .map((segment) => map.get(segment) ?? segment)
+    .join('/');
+};
+
+// Populate both directions at module load so existing stores can be migrated
+// before createSeedDocs runs for a fresh browser profile.
+createSeedDocs('ru');

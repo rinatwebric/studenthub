@@ -85,7 +85,7 @@ const mapUserToContact = (id: string, data: { name?: string; email?: string; pho
 export const useChatData = () => {
   // Получаем текущего авторизованного пользователя и функцию обновления его профиля из контекста
   const { user, updateProfile } = useAuth();
-  const { t, formatDate: localeDate, formatTime: localeTime } = useI18n();
+  const { t, locale, formatDate: localeDate, formatTime: localeTime } = useI18n();
   
   // Список ID чатов, которые пользователь скрыл (удалил из своего списка видимых)
   const hiddenChatIds = user?.hiddenChatIds ?? [];
@@ -200,7 +200,7 @@ export const useChatData = () => {
     return () => {
       cancelled = true;
     };
-  }, [user, showAccountSearch, showGroupCreate, newChatEmail]);
+  }, [user, showAccountSearch, showGroupCreate, newChatEmail, locale, t]);
 
   // Эффект отслеживания изменения ширины экрана для адаптивной верстки
   useEffect(() => {
@@ -266,6 +266,11 @@ export const useChatData = () => {
     return () => unsubscribe();
   }, [user, activeChatId, isDesktop, showChatList, hiddenChatIds]);
 
+  // Locale changes can translate member names, so reload cached profiles.
+  useEffect(() => {
+    loadedProfileIdsRef.current.clear();
+  }, [locale]);
+
   // Подгружаем профили только участников видимых чатов (разовые getDoc, без realtime на всю коллекцию)
   useEffect(() => {
     if (!user || chats.length === 0) return;
@@ -302,7 +307,7 @@ export const useChatData = () => {
     return () => {
       cancelled = true;
     };
-  }, [chats, user]);
+  }, [chats, user, locale]);
 
   // Эффект подписки на сообщения активного чата в реальном времени.
   // Загружает документы из коллекции `chats/{activeChatId}/messages`, отсортированные по времени создания.

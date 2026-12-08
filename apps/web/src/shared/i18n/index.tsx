@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import type { ReactNode } from 'react';
 import { en } from './en';
 import { ru } from './ru';
+import { relocalizeDemoData } from '../demo/store';
 import {
   getInitialLocale,
   localeCode,
@@ -47,6 +48,7 @@ export const I18nProvider = ({ children }: { children: ReactNode }) => {
   );
 
   const setLocale = useCallback((next: Locale) => {
+    relocalizeDemoData(next);
     setLocaleState(next);
     persistLocale(next);
     updateLocaleInUrl(next);

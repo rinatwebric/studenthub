@@ -1,5 +1,5 @@
 import { Timestamp } from './timestamp';
-import { createSeedDocs, DEMO_USER_ID } from './seed';
+import { createSeedDocs, DEMO_USER_ID, translateSeedKey, translateSeedValue } from './seed';
 import { getInitialLocale, type Locale } from '../i18n/locale';
 
 /**
@@ -133,22 +133,36 @@ const migrateV1Store = (parsed: Store): Store => {
   return { version: STORE_VERSION, docs };
 };
 
+const localizeStoreDocs = (docs: Record<string, DocData>, locale: Locale): Record<string, DocData> => {
+  const next: Record<string, DocData> = {};
+  Object.entries(docs).forEach(([key, data]) => {
+    next[translateSeedKey(key, locale)] = translateSeedValue(data, locale);
+  });
+  return next;
+};
+
 const loadStore = (): Store => {
+  const locale = getInitialLocale();
   if (isBrowser) {
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw, reviveDates) as Store;
         if (parsed.docs && typeof parsed.docs === 'object') {
-          if (parsed.version === STORE_VERSION) return parsed;
-          if (parsed.version === 1) return migrateV1Store(parsed);
+          if (parsed.version === STORE_VERSION) {
+            return { ...parsed, docs: localizeStoreDocs(parsed.docs, locale) };
+          }
+          if (parsed.version === 1) {
+            const migrated = migrateV1Store(parsed);
+            return { ...migrated, docs: localizeStoreDocs(migrated.docs, locale) };
+          }
         }
       }
     } catch {
       // A stale/corrupt demo cache should never stop the app from opening.
     }
   }
-  return { version: STORE_VERSION, docs: createSeedDocs(getInitialLocale()) };
+  return { version: STORE_VERSION, docs: createSeedDocs(locale) };
 };
 
 let store = loadStore();
@@ -170,6 +184,15 @@ const notify = () => {
 
 export const resetDemoData = (locale: Locale = getInitialLocale()) => {
   store = { version: STORE_VERSION, docs: createSeedDocs(locale) };
+  notify();
+};
+
+/**
+ * Re-localize the seeded parts of the demo without touching user-created
+ * content (a typed message, a new post, an edited profile field, etc.).
+ */
+export const relocalizeDemoData = (locale: Locale) => {
+  store = { ...store, docs: localizeStoreDocs(store.docs, locale) };
   notify();
 };
 

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../shared/auth';
 import { resetDemoData } from '../shared/demo/store';
@@ -17,6 +17,18 @@ export const ProfilePage = () => {
   const [about, setAbout] = useState(user?.about ?? '');
   const [message, setMessage] = useState('');
   const [resetOpen, setResetOpen] = useState(false);
+
+  useEffect(() => {
+    if (!user) return;
+    setName(user.name);
+    setGroup(user.group ?? '');
+    setFaculty(user.faculty ?? '');
+    setAbout(user.about ?? '');
+  }, [user?.name, user?.group, user?.faculty, user?.about]);
+
+  useEffect(() => {
+    setMessage('');
+  }, [locale]);
 
   if (!user) return null;
 

@@ -86,7 +86,7 @@ export const AdminPage = () => {
   };
 
   useEffect(() => {
-    getDocs(collection(db, 'users')).then((snapshot) => {
+    return onSnapshot(collection(db, 'users'), (snapshot) => {
       setUsers(
         snapshot.docs.map((docSnap) => {
           const data = docSnap.data() as UserRow;

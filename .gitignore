@@ -50,3 +50,5 @@ coverage/
 
 # Design inspection artifacts
 .taste-skill/
+
+.vercel

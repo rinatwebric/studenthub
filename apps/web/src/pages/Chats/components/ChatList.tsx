@@ -99,7 +99,12 @@ export const ChatList = ({
   const dialogMode = newChatEmail === 'new' ? 'new' : showGroupCreate ? 'group' : showAccountSearch ? 'search' : null;
   const selectedEmails = splitEmails(groupEmails);
   const normalizedQuery = accountQuery.trim().toLowerCase();
+  const addToChat = dialogMode === 'search' && accountSearchMode === 'group' && activeChatId
+    ? chats.find((chat) => chat.id === activeChatId)
+    : null;
+  const existingMemberIds = new Set(addToChat?.members ?? []);
   const filteredContacts = accountResults.filter((contact) => {
+    if (addToChat && existingMemberIds.has(contact.id)) return false;
     if (!normalizedQuery) return true;
     return `${contact.name} ${contact.email}`.toLowerCase().includes(normalizedQuery);
   });

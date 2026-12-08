@@ -100,6 +100,7 @@ export const ChatsPage = () => {
                 activeChat={activeChat}
                 getChatAvatar={getChatAvatar}
                 getChatInitial={getChatInitial}
+                getMemberName={getMemberName}
                 openAddContactPanel={openAddContactPanel}
                 handleStartCall={handleStartCall}
                 handleClearChatHistory={handleClearChatHistory}

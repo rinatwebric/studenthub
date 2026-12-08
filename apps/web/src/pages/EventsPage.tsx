@@ -15,6 +15,7 @@ import {
 } from '../shared/demo/store';
 import { db } from '../shared/firebase';
 import { useAuth } from '../shared/auth';
+import { Avatar } from '../shared/components/Avatar';
 import { PageHeader } from '../shared/components/PageHeader';
 import { useI18n } from '../shared/i18n';
 
@@ -28,6 +29,15 @@ type EventItem = {
   attendees: string[];
   createdAt?: Date;
 };
+
+type EventFilter = 'all' | 'going' | 'week' | 'mine';
+
+const FILTERS: Array<{ id: EventFilter; key: string }> = [
+  { id: 'all', key: 'events.all' },
+  { id: 'going', key: 'events.goingFilter' },
+  { id: 'week', key: 'events.thisWeek' },
+  { id: 'mine', key: 'events.mine' }
+];
 
 const toInputDate = (date: Date) => {
   const year = date.getFullYear();
@@ -43,6 +53,8 @@ export const EventsPage = () => {
   const { t, plural, formatDate, formatTime } = useI18n();
 
   const [events, setEvents] = useState<EventItem[]>([]);
+  const [filter, setFilter] = useState<EventFilter>('all');
+  const [users, setUsers] = useState<Record<string, { name: string }>>({});
   const [title, setTitle] = useState('');
   const [date, setDate] = useState('');
   const [time, setTime] = useState('18:00');
@@ -91,10 +103,40 @@ export const EventsPage = () => {
     });
   }, []);
 
+  useEffect(() => {
+    return onSnapshot(collection(db, 'users'), (snapshot) => {
+      const next: Record<string, { name: string }> = {};
+      snapshot.docs.forEach((docSnap) => {
+        const data = docSnap.data() as { name?: string };
+        next[docSnap.id] = { name: data.name ?? '' };
+      });
+      setUsers(next);
+    });
+  }, []);
+
   const orderedEvents = useMemo(
     () => [...events].sort((a, b) => a.date.localeCompare(b.date)),
     [events]
   );
+
+  const filteredEvents = useMemo(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const weekEnd = new Date(today);
+    weekEnd.setDate(weekEnd.getDate() + 7);
+
+    return orderedEvents.filter((event) => {
+      if (filter === 'going') return Boolean(user && event.attendees?.includes(user.uid));
+      if (filter === 'mine') return Boolean(user && event.organizerId === user.uid);
+      if (filter === 'week') {
+        const date = new Date(event.date);
+        return !Number.isNaN(date.getTime()) && date >= today && date <= weekEnd;
+      }
+      return true;
+    });
+  }, [orderedEvents, filter, user]);
+
+  const featuredId = filter === 'all' ? filteredEvents[0]?.id : null;
 
   const quickDates = useMemo(
     () => {
@@ -193,19 +235,60 @@ export const EventsPage = () => {
 
       {notice && !formOpen && <div className="notice notice-error" style={{ marginBottom: 18 }}>{notice}</div>}
 
+      <div className="events-toolbar">
+        <div className="filter-tabs event-filters" role="group" aria-label={t('events.filterAria')}>
+          {FILTERS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`filter-tab ${filter === item.id ? 'is-active' : ''}`}
+              aria-pressed={filter === item.id}
+              onClick={() => setFilter(item.id)}
+            >
+              {t(item.key)}
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div className="event-list">
-        {orderedEvents.map((event, index) => {
+        {filteredEvents.map((event, index) => {
           const parts = eventParts(event.date);
           const going = user ? event.attendees?.includes(user.uid) : false;
+          const attendeeCount = event.attendees?.length ?? 0;
+          const attendeeProfiles = (event.attendees ?? [])
+            .map((id) => ({ id, name: users[id]?.name ?? '' }))
+            .filter((person) => person.name)
+            .slice(0, 3);
+          const extraAttendees = Math.max(0, attendeeCount - attendeeProfiles.length);
+          const isFeatured = event.id === featuredId;
+          const eventDate = new Date(event.date);
+          const startOfToday = new Date();
+          startOfToday.setHours(0, 0, 0, 0);
+          const startOfEvent = new Date(eventDate);
+          startOfEvent.setHours(0, 0, 0, 0);
+          const relativeDays = Math.round((startOfEvent.getTime() - startOfToday.getTime()) / 86400000);
+          const relativeLabel = relativeDays === 0 ? t('time.today') : relativeDays === 1 ? t('time.tomorrow') : '';
+
           return (
-            <article key={event.id} className="event-row" style={{ animationDelay: `${Math.min(index, 5) * 35}ms` }}>
+            <article
+              key={event.id}
+              className={`event-row ${isFeatured ? 'is-featured' : ''}`}
+              style={{ animationDelay: `${Math.min(index, 5) * 35}ms` }}
+            >
               <div className="event-date">
                 <p className="event-day">{parts.day}</p>
                 <p className="event-month">{parts.month}</p>
                 <p className="event-weekday">{parts.weekday}</p>
               </div>
 
-              <div>
+              <div className="event-main">
+                {isFeatured && (
+                  <span className="event-kicker">
+                    <span className="event-kicker-dot" aria-hidden="true" />
+                    {t('events.featured')}
+                  </span>
+                )}
                 <h2 className="event-title">{event.title}</h2>
                 <div className="event-meta">
                   <span className="event-time-pill">
@@ -215,6 +298,7 @@ export const EventsPage = () => {
                     </svg>
                     {parts.time}
                   </span>
+                  {relativeLabel && <span className="event-relative">{relativeLabel}</span>}
                   <span className="event-meta-item">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
                       <path d="M12 21s6-5.2 6-10a6 6 0 1 0-12 0c0 4.8 6 10 6 10Z" strokeLinejoin="round" />
@@ -233,17 +317,38 @@ export const EventsPage = () => {
               </div>
 
               <div className="event-side">
-                <span className="attendee-count">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-                    <path d="M16 19v-1.5c0-2.2-1.8-4-4-4H6c-2.2 0-4 1.8-4 4V19M9 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm13 9v-1.5c0-2.2-1.8-4-4-4h-1M16 3a4 4 0 0 1 0 7.5" strokeLinecap="round" />
-                  </svg>
-                  {event.attendees?.length ?? 0}
-                </span>
+                {attendeeProfiles.length > 0 ? (
+                  <span
+                    className="attendee-stack"
+                    role="img"
+                    aria-label={plural('attendeeCount', attendeeCount)}
+                  >
+                    {attendeeProfiles.map((person) => (
+                      <span key={person.id} className="attendee-avatar">
+                        <Avatar name={person.name} size={22} />
+                      </span>
+                    ))}
+                    {extraAttendees > 0 && <span className="attendee-more">+{extraAttendees}</span>}
+                  </span>
+                ) : (
+                  <span className="attendee-count">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                      <path d="M16 19v-1.5c0-2.2-1.8-4-4-4H6c-2.2 0-4 1.8-4 4V19M9 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm13 9v-1.5c0-2.2-1.8-4-4-4h-1M16 3a4 4 0 0 1 0 7.5" strokeLinecap="round" />
+                    </svg>
+                    {attendeeCount}
+                  </span>
+                )}
                 <button
                   type="button"
-                  className={`btn btn-sm ${going ? 'is-on' : ''}`}
+                  className={`btn btn-sm event-rsvp ${going ? 'is-on' : ''}`}
                   onClick={() => toggleRsvp(event)}
+                  aria-pressed={Boolean(going)}
                 >
+                  {going && (
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                      <path d="m5 12 4.5 4.5L19 7" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  )}
                   {going ? t('events.going') : t('events.join')}
                 </button>
               </div>
@@ -251,10 +356,10 @@ export const EventsPage = () => {
           );
         })}
 
-        {orderedEvents.length === 0 && (
-          <div className="empty-state" style={{ marginTop: 20 }}>
-            <strong>{t('events.emptyTitle')}</strong>
-            {t('events.emptyText')}
+        {filteredEvents.length === 0 && (
+          <div className="empty-state">
+            <strong>{orderedEvents.length > 0 ? t('events.filterEmptyTitle') : t('events.emptyTitle')}</strong>
+            {orderedEvents.length > 0 ? t('events.filterEmptyText') : t('events.emptyText')}
           </div>
         )}
       </div>
